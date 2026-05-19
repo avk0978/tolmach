@@ -80,6 +80,9 @@ TIME_ZONE = "UTC"
 USE_I18N = True
 USE_TZ = True
 
+# Trust X-Forwarded-Proto from nginx reverse proxy
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
 # HTTPS-only security (enable after Let's Encrypt is set up)
 if os.getenv("HTTPS_ENABLED", "False") == "True":
     SECURE_HSTS_SECONDS = 31536000
