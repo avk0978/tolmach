@@ -1,0 +1,43 @@
+export type JobStatus =
+  | "uploaded"
+  | "analyzed"
+  | "pending_payment"
+  | "paid"
+  | "processing"
+  | "done"
+  | "failed"
+  | "expired";
+
+export interface Job {
+  id: string;
+  status: JobStatus;
+  original_filename: string;
+  char_count: number;
+  page_count: number;
+  is_scanned: boolean;
+  source_lang: string;
+  target_lang: string;
+  output_format: string;
+  preview_text: string;
+  price_cents: number;
+  price_euros: number;
+  created_at: string;
+  expires_at: string;
+  download_url: string | null;
+}
+
+export const LANGUAGES: Record<string, string> = {
+  AUTO: "Определить автоматически",
+  RU: "Русский",
+  UA: "Украинский",
+  EN: "Английский",
+  IT: "Итальянский",
+  DE: "Немецкий",
+  FR: "Французский",
+  TR: "Турецкий",
+  ES: "Испанский",
+};
+
+export const TARGET_LANGUAGES = Object.entries(LANGUAGES).filter(
+  ([code]) => code !== "AUTO"
+);

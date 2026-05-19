@@ -1,0 +1,35 @@
+import { Job } from "./types";
+
+const BASE = "/api";
+
+export async function uploadJob(
+  file: File,
+  sourceLang: string,
+  targetLang: string,
+  outputFormat: string
+): Promise<Job> {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("source_lang", sourceLang);
+  form.append("target_lang", targetLang);
+  form.append("output_format", outputFormat);
+
+  const res = await fetch(`${BASE}/jobs/upload/`, {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) throw new Error((await res.json()).error || "Upload failed");
+  return res.json();
+}
+
+export async function getJob(id: string): Promise<Job> {
+  const res = await fetch(`${BASE}/jobs/${id}/`);
+  if (!res.ok) throw new Error("Job not found");
+  return res.json();
+}
+
+export async function getWayForPayData(jobId: string): Promise<import("@/components/PaymentForm").WfpData> {
+  const res = await fetch(`${BASE}/billing/pay/${jobId}/`, { method: "POST" });
+  if (!res.ok) throw new Error("Payment init failed");
+  return res.json();
+}

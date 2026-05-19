@@ -1,0 +1,62 @@
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: tolmach_redis
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+
+  db:
+    image: postgres:16-alpine
+    container_name: tolmach_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-tolmach}
+      POSTGRES_USER: ${DB_USER:-tolmach}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+
+  backend:
+    build: ./backend
+    container_name: tolmach_backend
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - media_data:/app/media
+    depends_on:
+      - redis
+      - db
+    networks:
+      - default
+      - proxy
+
+  celery:
+    build: ./backend
+    container_name: tolmach_celery
+    command: celery -A tolmach worker -l info -c 2
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - media_data:/app/media
+    depends_on:
+      - redis
+      - db
+      - backend
+
+  frontend:
+    build: ./frontend
+    container_name: tolmach_frontend
+    restart: unless-stopped
+    networks:
+      - default
+      - proxy
+
+volumes:
+  redis_data:
+  pg_data:
+  media_data:
+
+networks:
+  proxy:
+    external: true
