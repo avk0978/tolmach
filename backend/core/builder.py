@@ -138,8 +138,6 @@ def build_pdf_inplace(
             fontsize = dominant_size
             for _ in range(8):
                 kwargs = dict(
-                    rect=bbox,
-                    text=text,
                     fontsize=fontsize,
                     color=color,
                     align=fitz.TEXT_ALIGN_LEFT,
@@ -151,7 +149,7 @@ def build_pdf_inplace(
                 else:
                     kwargs["fontname"] = "helv"
 
-                rc = page.insert_textbox(**kwargs)
+                rc = page.insert_textbox(bbox, text, **kwargs)
                 if rc >= 0:
                     break
                 fontsize = round(fontsize * 0.85, 2)
