@@ -31,8 +31,23 @@ def build_docx(pages: list[dict], output_path: str) -> str:
     return output_path
 
 
-DEJAVU_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-DEJAVU_FONT_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+_DEJAVU_DIR = "/usr/share/fonts/truetype/dejavu"
+DEJAVU_FONT = f"{_DEJAVU_DIR}/DejaVuSans.ttf"
+DEJAVU_FONT_BOLD = f"{_DEJAVU_DIR}/DejaVuSans-Bold.ttf"
+
+# (bold, italic) → (fontfile, fontname_id)
+_DEJAVU_VARIANTS = {
+    (False, False): (f"{_DEJAVU_DIR}/DejaVuSans.ttf",            "DejaVu"),
+    (True,  False): (f"{_DEJAVU_DIR}/DejaVuSans-Bold.ttf",       "DejaVu-Bold"),
+    (False, True):  (f"{_DEJAVU_DIR}/DejaVuSans-Oblique.ttf",    "DejaVu-Oblique"),
+    (True,  True):  (f"{_DEJAVU_DIR}/DejaVuSans-BoldOblique.ttf","DejaVu-BoldOblique"),
+}
+_HELV_VARIANTS = {
+    (False, False): (None, "helv"),
+    (True,  False): (None, "hebo"),
+    (False, True):  (None, "heit"),
+    (True,  True):  (None, "hebi"),
+}
 
 
 def build_pdf(pages: list[dict], output_path: str) -> str:
@@ -104,8 +119,7 @@ def build_pdf_inplace(
     """Replace text blocks in original PDF with translations, preserving layout."""
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
-    font_path = DEJAVU_FONT if os.path.exists(DEJAVU_FONT) else None
-
+    dejavu_available = os.path.exists(DEJAVU_FONT)
     doc = fitz.open(original_pdf_path)
 
     # Group text blocks by page (1-indexed)
@@ -135,6 +149,13 @@ def build_pdf_inplace(
             dominant_size = first_line["size"]
             raw_color = first_line["color"]
             color = _int_color_to_rgb(raw_color) if isinstance(raw_color, int) else (0, 0, 0)
+            is_bold = first_line.get("bold", False)
+            is_italic = first_line.get("italic", False)
+
+            if dejavu_available:
+                font_path, font_id = _DEJAVU_VARIANTS[(is_bold, is_italic)]
+            else:
+                font_path, font_id = _HELV_VARIANTS[(is_bold, is_italic)]
 
             text = "\n".join(line["text"] for line in block["lines"])
 
@@ -143,15 +164,13 @@ def build_pdf_inplace(
             for _ in range(8):
                 kwargs = dict(
                     fontsize=fontsize,
+                    fontname=font_id,
                     color=color,
                     align=fitz.TEXT_ALIGN_LEFT,
                     overlay=True,
                 )
                 if font_path:
                     kwargs["fontfile"] = font_path
-                    kwargs["fontname"] = "DejaVu"
-                else:
-                    kwargs["fontname"] = "helv"
 
                 rc = page.insert_textbox(bbox, text, **kwargs)
                 if rc >= 0:

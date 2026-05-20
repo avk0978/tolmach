@@ -116,10 +116,20 @@ def extract_blocks(pdf_path: str) -> list[dict]:
                         (s for s in line["spans"] if s["text"].strip()),
                         line["spans"][0]
                     )
+                    font_name = dominant.get("font", "")
+                    flags = dominant.get("flags", 0)
+                    is_bold = bool(flags & 16) or "bold" in font_name.lower()
+                    is_italic = (
+                        bool(flags & 2)
+                        or "italic" in font_name.lower()
+                        or "oblique" in font_name.lower()
+                    )
                     lines.append({
                         "text": line_text,
                         "size": dominant["size"],
                         "color": dominant["color"],
+                        "bold": is_bold,
+                        "italic": is_italic,
                     })
                 if lines:
                     result.append({
