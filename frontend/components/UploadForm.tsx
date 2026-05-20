@@ -20,19 +20,19 @@ export default function UploadForm() {
     setDragging(false);
     const f = e.dataTransfer.files[0];
     if (f?.type === "application/pdf") setFile(f);
-    else setError("Только PDF файлы");
+    else setError("Тільки PDF файли");
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!file) return setError("Выберите файл");
+    if (!file) return setError("Виберіть файл");
     setLoading(true);
     setError("");
     try {
       const job = await uploadJob(file, sourceLang, targetLang, outputFormat);
       router.push(`/job/${job.id}`);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Ошибка загрузки");
+      setError(err instanceof Error ? err.message : "Помилка завантаження");
       setLoading(false);
     }
   };
@@ -66,7 +66,7 @@ export default function UploadForm() {
           </div>
         ) : (
           <div>
-            <p className="text-gray-600 font-medium">Перетащите PDF или нажмите для выбора</p>
+            <p className="text-gray-600 font-medium">Перетягніть PDF або натисніть для вибору</p>
             <p className="text-sm text-gray-400 mt-1">Максимум 50 MB</p>
           </div>
         )}
@@ -76,7 +76,7 @@ export default function UploadForm() {
       <div className="grid grid-cols-2 gap-4">
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-1">
-            Язык источника
+            Мова оригіналу
           </label>
           <select
             value={sourceLang}
@@ -90,7 +90,7 @@ export default function UploadForm() {
         </div>
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-1">
-            Перевести на
+            Перекласти на
           </label>
           <select
             value={targetLang}
@@ -127,11 +127,11 @@ export default function UploadForm() {
         disabled={!file || loading}
         className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 text-white font-semibold py-3 rounded-xl transition-colors"
       >
-        {loading ? "Загружаем..." : "Загрузить и проверить перевод"}
+        {loading ? "Завантажуємо..." : "Завантажити та перевірити переклад"}
       </button>
 
       <p className="text-center text-xs text-gray-400">
-        Первые 300 символов переводятся бесплатно — оцените качество
+        Перші 300 символів перекладаються безкоштовно — оцініть якість
       </p>
     </form>
   );

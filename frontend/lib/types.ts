@@ -27,15 +27,15 @@ export interface Job {
 }
 
 export const LANGUAGES: Record<string, string> = {
-  AUTO: "Определить автоматически",
-  RU: "Русский",
-  UA: "Украинский",
-  EN: "Английский",
-  IT: "Итальянский",
-  DE: "Немецкий",
-  FR: "Французский",
-  TR: "Турецкий",
-  ES: "Испанский",
+  AUTO: "Визначити автоматично",
+  RU: "Російська",
+  UA: "Українська",
+  EN: "Англійська",
+  IT: "Італійська",
+  DE: "Німецька",
+  FR: "Французька",
+  TR: "Турецька",
+  ES: "Іспанська",
 };
 
 export const TARGET_LANGUAGES = Object.entries(LANGUAGES).filter(
