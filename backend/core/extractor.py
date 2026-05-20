@@ -3,6 +3,17 @@ import pytesseract
 from PIL import Image
 import io
 
+_LIGATURES = {
+    'ﬁ': 'fi', 'ﬀ': 'ff', 'ﬃ': 'ffi', 'ﬄ': 'ffl',
+    'ﬂ': 'fl', 'ﬅ': 'st', 'ﬆ': 'st',
+}
+
+
+def normalize_ligatures(text: str) -> str:
+    for lig, rep in _LIGATURES.items():
+        text = text.replace(lig, rep)
+    return text
+
 
 def is_scanned(pdf_path: str, threshold: float = 0.1) -> bool:
     """Return True if PDF is mostly scanned (little extractable text)."""
@@ -53,3 +64,60 @@ def extract_auto(pdf_path: str) -> tuple[list[dict], bool]:
 
 def count_chars(pages: list[dict]) -> int:
     return sum(len(p["text"]) for p in pages)
+
+
+def extract_blocks(pdf_path: str) -> list[dict]:
+    """Extract text and image blocks with coordinates for in-place PDF translation.
+
+    Returns list of blocks:
+      Text block:  {page, bbox, type:"text", lines:[{text, size, color}]}
+      Image block: {page, bbox, type:"image", image_bytes: bytes}
+    """
+    doc = fitz.open(pdf_path)
+    result = []
+
+    for page_num, page in enumerate(doc):
+        page_dict = page.get_text("dict")
+
+        for block in page_dict["blocks"]:
+            if block["type"] == 0:  # text block
+                lines = []
+                for line in block["lines"]:
+                    line_text = "".join(s["text"] for s in line["spans"])
+                    if not line_text.strip():
+                        continue
+                    # dominant size and color = from first non-space span
+                    dominant = next(
+                        (s for s in line["spans"] if s["text"].strip()),
+                        line["spans"][0]
+                    )
+                    lines.append({
+                        "text": line_text,
+                        "size": dominant["size"],
+                        "color": dominant["color"],
+                    })
+                if lines:
+                    result.append({
+                        "page": page_num + 1,
+                        "bbox": block["bbox"],
+                        "type": "text",
+                        "lines": lines,
+                    })
+
+            elif block["type"] == 1:  # image block
+                try:
+                    clip = fitz.Rect(block["bbox"])
+                    mat = fitz.Matrix(2.0, 2.0)
+                    pix = page.get_pixmap(matrix=mat, clip=clip)
+                    image_bytes = pix.tobytes("png")
+                    result.append({
+                        "page": page_num + 1,
+                        "bbox": block["bbox"],
+                        "type": "image",
+                        "image_bytes": image_bytes,
+                    })
+                except Exception:
+                    pass
+
+    doc.close()
+    return result

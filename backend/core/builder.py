@@ -1,4 +1,5 @@
 import os
+import fitz
 from docx import Document
 from docx.shared import Pt
 from reportlab.lib.pagesizes import A4
@@ -84,4 +85,77 @@ def build_pdf(pages: list[dict], output_path: str) -> str:
                 story.append(Paragraph(safe_line, body_style))
 
     doc.build(story)
+    return output_path
+
+
+def _int_color_to_rgb(color: int) -> tuple[float, float, float]:
+    r = ((color >> 16) & 0xFF) / 255
+    g = ((color >> 8) & 0xFF) / 255
+    b = (color & 0xFF) / 255
+    return (r, g, b)
+
+
+def build_pdf_inplace(
+    original_pdf_path: str,
+    translated_blocks: list[dict],
+    output_path: str,
+) -> str:
+    """Replace text blocks in original PDF with translations, preserving layout."""
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+
+    font_path = DEJAVU_FONT if os.path.exists(DEJAVU_FONT) else None
+
+    doc = fitz.open(original_pdf_path)
+
+    # Group text blocks by page (1-indexed)
+    page_blocks: dict[int, list[dict]] = {}
+    for block in translated_blocks:
+        if block["type"] == "text":
+            page_blocks.setdefault(block["page"], []).append(block)
+
+    for page_num_1, blocks in page_blocks.items():
+        page = doc[page_num_1 - 1]
+
+        # First pass: redact all original text areas
+        for block in blocks:
+            page.add_redact_annot(fitz.Rect(block["bbox"]), fill=(1, 1, 1))
+        page.apply_redactions()
+
+        # Second pass: insert translated text
+        for block in blocks:
+            bbox = fitz.Rect(block["bbox"])
+            if not block["lines"]:
+                continue
+
+            first_line = block["lines"][0]
+            dominant_size = first_line["size"]
+            raw_color = first_line["color"]
+            color = _int_color_to_rgb(raw_color) if isinstance(raw_color, int) else (0, 0, 0)
+
+            text = "\n".join(line["text"] for line in block["lines"])
+
+            # Proportionally reduce font size until text fits the block
+            fontsize = dominant_size
+            for _ in range(8):
+                kwargs = dict(
+                    rect=bbox,
+                    text=text,
+                    fontsize=fontsize,
+                    color=color,
+                    align=fitz.TEXT_ALIGN_LEFT,
+                    overlay=True,
+                )
+                if font_path:
+                    kwargs["fontfile"] = font_path
+                    kwargs["fontname"] = "DejaVu"
+                else:
+                    kwargs["fontname"] = "helv"
+
+                rc = page.insert_textbox(**kwargs)
+                if rc >= 0:
+                    break
+                fontsize = round(fontsize * 0.85, 2)
+
+    doc.save(output_path, garbage=4, deflate=True)
+    doc.close()
     return output_path

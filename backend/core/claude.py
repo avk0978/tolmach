@@ -1,5 +1,6 @@
 import anthropic
 import base64
+import json
 import fitz
 from django.conf import settings
 
@@ -97,6 +98,106 @@ def extract_text_vision(pdf_path: str) -> list[dict]:
             pages.append({"page": i + 1, "text": text})
     doc.close()
     return pages
+
+
+_BLOCK_BATCH_SIZE = 30  # max blocks per API call to avoid token overflow
+
+
+def _parse_json_response(text: str) -> list | None:
+    text = text.strip()
+    if text.startswith("```"):
+        parts = text.split("```")
+        # parts[1] is the content between first pair of backticks
+        body = parts[1]
+        if body.startswith("json"):
+            body = body[4:]
+        text = body.strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return None
+
+
+def translate_blocks(
+    blocks: list[dict],
+    source_lang: str,
+    target_lang: str,
+    quality: str = "haiku",
+) -> list[dict]:
+    """Translate text blocks for in-place PDF replacement.
+
+    Returns a copy of blocks with lines[].text replaced by translated text.
+    Image blocks are returned unchanged.
+    """
+    from core.extractor import normalize_ligatures
+
+    client = anthropic.Anthropic(api_key=settings.ANTHROPIC_API_KEY)
+    model = "claude-haiku-4-5-20251001" if quality == "haiku" else "claude-sonnet-4-6"
+
+    target_name = SUPPORTED_LANGS.get(target_lang.upper(), target_lang)
+    source_clause = (
+        f"from {SUPPORTED_LANGS.get(source_lang.upper(), source_lang)} "
+        if source_lang.upper() != "AUTO"
+        else ""
+    )
+
+    prompt_rules = (
+        f"Translate these text blocks {source_clause}to {target_name}.\n\n"
+        "RULES:\n"
+        "- Keep ALL mathematical formulas, equations, and expressions EXACTLY as written\n"
+        "- Keep ALL Greek letters (α β γ δ ε θ λ μ π φ χ ψ ω Σ Π etc.) EXACTLY as written\n"
+        "- Keep ALL mathematical symbols (∑ ∏ ∫ ∂ ∇ ≥ ≤ ≠ ∈ ∉ ⊂ ⊃ → ∞ etc.) EXACTLY as written\n"
+        "- Keep ALL abbreviations (EOF, API, URL, etc.) EXACTLY as written\n"
+        "- Translate ONLY natural language prose, headings, captions, descriptions\n"
+        "- Preserve the exact number of items in each 'lines' array\n"
+        "- Return ONLY valid JSON — no markdown fences, no explanations\n\n"
+    )
+
+    # Collect text block indices (skip images)
+    text_indices = [i for i, b in enumerate(blocks) if b["type"] == "text"]
+
+    result = [b.copy() for b in blocks]
+    # Deep-copy lines so we don't mutate the originals
+    for i in text_indices:
+        result[i] = {**blocks[i], "lines": [dict(l) for l in blocks[i]["lines"]]}
+
+    # Process in batches
+    for batch_start in range(0, len(text_indices), _BLOCK_BATCH_SIZE):
+        batch_idx = text_indices[batch_start: batch_start + _BLOCK_BATCH_SIZE]
+
+        input_data = []
+        for idx in batch_idx:
+            block = blocks[idx]
+            norm_lines = [normalize_ligatures(line["text"]) for line in block["lines"]]
+            input_data.append({"id": idx, "lines": norm_lines})
+
+        prompt = (
+            prompt_rules
+            + f"INPUT:\n{json.dumps(input_data, ensure_ascii=False)}\n\n"
+            + "OUTPUT:"
+        )
+
+        message = client.messages.create(
+            model=model,
+            max_tokens=8192,
+            messages=[{"role": "user", "content": prompt}],
+        )
+
+        output_data = _parse_json_response(message.content[0].text)
+        if output_data is None:
+            continue  # keep originals for this batch
+
+        output_map = {item["id"]: item["lines"] for item in output_data}
+        for idx in batch_idx:
+            if idx not in output_map:
+                continue
+            translated_lines = output_map[idx]
+            original_lines = result[idx]["lines"]
+            for j, line in enumerate(original_lines):
+                if j < len(translated_lines):
+                    line["text"] = translated_lines[j]
+
+    return result
 
 
 def calculate_price_cents(char_count: int) -> int:
