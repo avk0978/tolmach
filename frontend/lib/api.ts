@@ -14,7 +14,7 @@ export async function uploadJob(
   form.append("target_lang", targetLang);
   form.append("output_format", outputFormat);
 
-  const res = await fetch(`${BASE}/jobs/upload/`, {
+  const res = await fetch(`${BASE}/jobs/upload`, {
     method: "POST",
     body: form,
   });
@@ -23,13 +23,13 @@ export async function uploadJob(
 }
 
 export async function getJob(id: string): Promise<Job> {
-  const res = await fetch(`${BASE}/jobs/${id}/`);
+  const res = await fetch(`${BASE}/jobs/${id}`);
   if (!res.ok) throw new Error("Job not found");
   return res.json();
 }
 
 export async function getWayForPayData(jobId: string): Promise<import("@/components/PaymentForm").WfpData> {
-  const res = await fetch(`${BASE}/billing/pay/${jobId}/`, { method: "POST" });
+  const res = await fetch(`${BASE}/billing/pay/${jobId}`, { method: "POST" });
   if (!res.ok) throw new Error("Payment init failed");
   return res.json();
 }
