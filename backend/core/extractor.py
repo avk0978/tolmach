@@ -3,6 +3,8 @@ import pytesseract
 from PIL import Image
 import io
 
+import re
+
 _LIGATURES = {
     'ﬁ': 'fi', 'ﬀ': 'ff', 'ﬃ': 'ffi', 'ﬄ': 'ffl',
     'ﬂ': 'fl', 'ﬅ': 'st', 'ﬆ': 'st',
@@ -13,6 +15,29 @@ def normalize_ligatures(text: str) -> str:
     for lig, rep in _LIGATURES.items():
         text = text.replace(lig, rep)
     return text
+
+
+def is_formula_block(lines: list[dict]) -> bool:
+    """Return True if block looks like a math formula fragment that should not be touched."""
+    total_text = " ".join(line["text"] for line in lines)
+    stripped = total_text.strip()
+
+    if not stripped:
+        return True
+
+    # Very short text — almost certainly a formula component (subscript, coefficient, etc.)
+    if len(stripped) < 20:
+        return True
+
+    # Small font — superscripts / subscripts in equations
+    if lines and lines[0]["size"] < 9.0:
+        return True
+
+    # No natural-language word of 3+ letters — pure math notation
+    if not re.search(r'[a-zA-Zа-яА-ЯіїєёЁ]{3,}', stripped):
+        return True
+
+    return False
 
 
 def is_scanned(pdf_path: str, threshold: float = 0.1) -> bool:

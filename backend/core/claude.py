@@ -129,7 +129,7 @@ def translate_blocks(
     Returns a copy of blocks with lines[].text replaced by translated text.
     Image blocks are returned unchanged.
     """
-    from core.extractor import normalize_ligatures
+    from core.extractor import normalize_ligatures, is_formula_block
 
     client = anthropic.Anthropic(api_key=settings.ANTHROPIC_API_KEY)
     model = "claude-haiku-4-5-20251001" if quality == "haiku" else "claude-sonnet-4-6"
@@ -153,8 +153,11 @@ def translate_blocks(
         "- Return ONLY valid JSON — no markdown fences, no explanations\n\n"
     )
 
-    # Collect text block indices (skip images)
-    text_indices = [i for i, b in enumerate(blocks) if b["type"] == "text"]
+    # Collect translatable block indices (skip images and formula fragments)
+    text_indices = [
+        i for i, b in enumerate(blocks)
+        if b["type"] == "text" and not is_formula_block(b["lines"])
+    ]
 
     result = [b.copy() for b in blocks]
     # Deep-copy lines so we don't mutate the originals

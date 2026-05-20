@@ -1,5 +1,6 @@
 import os
 import fitz
+from core.extractor import is_formula_block
 from docx import Document
 from docx.shared import Pt
 from reportlab.lib.pagesizes import A4
@@ -116,13 +117,16 @@ def build_pdf_inplace(
     for page_num_1, blocks in page_blocks.items():
         page = doc[page_num_1 - 1]
 
-        # First pass: redact all original text areas
+        # First pass: redact only natural-language blocks (skip formula fragments)
         for block in blocks:
-            page.add_redact_annot(fitz.Rect(block["bbox"]), fill=(1, 1, 1))
+            if not is_formula_block(block["lines"]):
+                page.add_redact_annot(fitz.Rect(block["bbox"]), fill=(1, 1, 1))
         page.apply_redactions()
 
-        # Second pass: insert translated text
+        # Second pass: insert translated text (same filter)
         for block in blocks:
+            if is_formula_block(block["lines"]):
+                continue
             bbox = fitz.Rect(block["bbox"])
             if not block["lines"]:
                 continue
