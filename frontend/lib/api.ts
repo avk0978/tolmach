@@ -33,3 +33,18 @@ export async function getWayForPayData(jobId: string): Promise<import("@/compone
   if (!res.ok) throw new Error("Payment init failed");
   return res.json();
 }
+
+export type PromoResult =
+  | { discount_type: "free" }
+  | { discount_type: "percent"; discount_percent: number; final_price_cents: number };
+
+export async function applyPromo(jobId: string, code: string): Promise<PromoResult> {
+  const res = await fetch(`${BASE}/billing/apply-promo/${jobId}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Помилка застосування промокоду");
+  return data;
+}

@@ -2,7 +2,7 @@
 import { useEffect, useState, useCallback } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
-import { getJob, getWayForPayData } from "@/lib/api";
+import { getJob, getWayForPayData, applyPromo } from "@/lib/api";
 import { Job, LANGUAGES } from "@/lib/types";
 import StatusBadge from "@/components/StatusBadge";
 import PaymentForm, { WfpData } from "@/components/PaymentForm";
@@ -14,6 +14,10 @@ export default function JobPage() {
   const [job, setJob] = useState<Job | null>(null);
   const [wfpData, setWfpData] = useState<WfpData | null>(null);
   const [error, setError] = useState("");
+  const [showPromo, setShowPromo] = useState(false);
+  const [promoCode, setPromoCode] = useState("");
+  const [promoError, setPromoError] = useState("");
+  const [promoApplied, setPromoApplied] = useState<{ percent: number } | null>(null);
 
   const fetchJob = useCallback(async () => {
     try {
@@ -43,6 +47,22 @@ export default function JobPage() {
       setWfpData(data);
     } catch {
       setError("Помилка ініціалізації платежу");
+    }
+  };
+
+  const handleApplyPromo = async () => {
+    if (!job || !promoCode.trim()) return;
+    setPromoError("");
+    try {
+      const result = await applyPromo(job.id, promoCode.trim());
+      if (result.discount_type === "free") {
+        fetchJob();
+      } else {
+        setPromoApplied({ percent: result.discount_percent });
+        fetchJob();
+      }
+    } catch (err: unknown) {
+      setPromoError(err instanceof Error ? err.message : "Помилка");
     }
   };
 
@@ -135,13 +155,47 @@ export default function JobPage() {
               {job.output_format.toUpperCase()} формат
             </div>
 
+            {promoApplied && (
+              <p className="text-green-600 text-sm font-medium">
+                ✓ Промокод застосовано: знижка {promoApplied.percent}%
+              </p>
+            )}
+
             {!wfpData ? (
-              <button
-                onClick={handlePay}
-                className="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-3 rounded-xl transition-colors"
-              >
-                Перейти до оплати
-              </button>
+              <div className="space-y-3">
+                <button
+                  onClick={handlePay}
+                  className="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-3 rounded-xl transition-colors"
+                >
+                  Перейти до оплати
+                </button>
+
+                {!showPromo ? (
+                  <button
+                    onClick={() => setShowPromo(true)}
+                    className="w-full text-sm text-blue-600 hover:underline"
+                  >
+                    У мене є промокод
+                  </button>
+                ) : (
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={promoCode}
+                      onChange={(e) => setPromoCode(e.target.value.toUpperCase())}
+                      placeholder="ПРОМОКОД"
+                      className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-900 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 uppercase"
+                    />
+                    <button
+                      onClick={handleApplyPromo}
+                      className="bg-gray-800 hover:bg-gray-900 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
+                    >
+                      Застосувати
+                    </button>
+                  </div>
+                )}
+                {promoError && <p className="text-red-500 text-sm">{promoError}</p>}
+              </div>
             ) : (
               <PaymentForm data={wfpData} onApproved={fetchJob} />
             )}

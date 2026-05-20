@@ -12,6 +12,7 @@ from rest_framework import status as http_status
 
 from jobs.models import TranslationJob
 from jobs.tasks import translate_job
+from .models import PromoCode
 
 
 def _hmac_md5(secret: str, data: str) -> str:
@@ -68,6 +69,48 @@ class CreateWayForPayView(APIView):
             "serviceUrl": f"{settings.SITE_URL}/api/billing/webhook/",
             "language": "UA",
             "defaultPaymentSystem": "card",
+        })
+
+
+class ApplyPromoView(APIView):
+    def post(self, request, job_id):
+        code = request.data.get("code", "").strip().upper()
+        if not code:
+            return Response({"error": "Введіть промокод."}, status=http_status.HTTP_400_BAD_REQUEST)
+
+        try:
+            job = TranslationJob.objects.get(id=job_id)
+        except TranslationJob.DoesNotExist:
+            return Response({"error": "Завдання не знайдено."}, status=http_status.HTTP_404_NOT_FOUND)
+
+        if job.status != TranslationJob.Status.PENDING_PAYMENT:
+            return Response({"error": "Неможливо застосувати промокод."}, status=http_status.HTTP_400_BAD_REQUEST)
+
+        try:
+            promo = PromoCode.objects.get(code=code, is_active=True)
+        except PromoCode.DoesNotExist:
+            return Response({"error": "Промокод не знайдено або неактивний."}, status=http_status.HTTP_404_NOT_FOUND)
+
+        if promo.max_uses is not None and promo.use_count >= promo.max_uses:
+            return Response({"error": "Промокод вичерпано."}, status=http_status.HTTP_400_BAD_REQUEST)
+
+        promo.use_count += 1
+        promo.save(update_fields=["use_count"])
+
+        if promo.discount_type == PromoCode.DiscountType.FREE:
+            job.status = TranslationJob.Status.PAID
+            job.paid_at = timezone.now()
+            job.save()
+            translate_job.delay(str(job.id))
+            return Response({"discount_type": "free"})
+
+        discounted = int(job.price_cents * (1 - promo.discount_percent / 100))
+        job.price_cents = max(discounted, 0)
+        job.save(update_fields=["price_cents"])
+        return Response({
+            "discount_type": "percent",
+            "discount_percent": promo.discount_percent,
+            "final_price_cents": job.price_cents,
         })
 
 
