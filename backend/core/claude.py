@@ -253,13 +253,37 @@ def translate_blocks(
             continue
 
         output_map = {item["id"]: item["lines"] for item in output_data}
+
+        # Collect blocks needing individual retry (missing from response or mostly unchanged)
+        fallback_needed = []
         for idx in batch_idx:
+            orig_lines = [normalize_ligatures(l["text"]) for l in blocks[idx]["lines"]]
+
             if idx not in output_map:
+                fallback_needed.append(idx)
                 continue
-            translated_lines = output_map[idx]
+
+            returned = output_map[idx]
+            # Count lines Claude returned unchanged (identical to original input)
+            unchanged = sum(
+                1 for j, rl in enumerate(returned[: len(orig_lines)])
+                if rl.strip() == orig_lines[j].strip()
+            )
+            if unchanged > len(orig_lines) / 2:
+                # More than half of lines came back untranslated → retry individually
+                fallback_needed.append(idx)
+            else:
+                for j, line in enumerate(result[idx]["lines"]):
+                    if j < len(returned):
+                        line["text"] = returned[j]
+
+        for idx in fallback_needed:
+            translated = _translate_block_fallback(
+                client, model, source_clause, target_name, blocks[idx]
+            )
             for j, line in enumerate(result[idx]["lines"]):
-                if j < len(translated_lines):
-                    line["text"] = translated_lines[j]
+                if j < len(translated):
+                    line["text"] = translated[j]
 
     return result
 
