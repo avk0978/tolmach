@@ -8,8 +8,9 @@ def is_scanned(pdf_path: str, threshold: float = 0.1) -> bool:
     """Return True if PDF is mostly scanned (little extractable text)."""
     doc = fitz.open(pdf_path)
     total_chars = sum(len(page.get_text()) for page in doc)
+    page_count = doc.page_count
     doc.close()
-    return (total_chars / max(doc.page_count, 1)) < threshold * 100
+    return (total_chars / max(page_count, 1)) < threshold * 100
 
 
 def extract_text(pdf_path: str) -> list[dict]:
@@ -42,7 +43,11 @@ def extract_text_ocr(pdf_path: str, lang: str = "eng+rus") -> list[dict]:
 def extract_auto(pdf_path: str) -> tuple[list[dict], bool]:
     """Auto-detect PDF type and extract text. Returns (pages, is_scanned)."""
     scanned = is_scanned(pdf_path)
-    pages = extract_text_ocr(pdf_path) if scanned else extract_text(pdf_path)
+    if scanned:
+        from core.claude import extract_text_vision
+        pages = extract_text_vision(pdf_path)
+    else:
+        pages = extract_text(pdf_path)
     return pages, scanned
 
 

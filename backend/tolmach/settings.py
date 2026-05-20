@@ -37,6 +37,7 @@ MIDDLEWARE = [
 ]
 
 ROOT_URLCONF = "tolmach.urls"
+APPEND_SLASH = False
 
 TEMPLATES = [
     {
@@ -93,6 +94,9 @@ if os.getenv("HTTPS_ENABLED", "False") == "True":
 STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 STORAGES = {
+    "default": {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+    },
     "staticfiles": {
         "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
     },
