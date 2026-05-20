@@ -18,6 +18,7 @@ export default function JobPage() {
   const [promoCode, setPromoCode] = useState("");
   const [promoError, setPromoError] = useState("");
   const [promoApplied, setPromoApplied] = useState<{ percent: number } | null>(null);
+  const [pollingKey, setPollingKey] = useState(0);
 
   const fetchJob = useCallback(async () => {
     try {
@@ -38,7 +39,7 @@ export default function JobPage() {
       }
     }, 3000);
     return () => clearInterval(interval);
-  }, [fetchJob]);
+  }, [fetchJob, pollingKey]);
 
   const handlePay = async () => {
     if (!job) return;
@@ -56,7 +57,7 @@ export default function JobPage() {
     try {
       const result = await applyPromo(job.id, promoCode.trim());
       if (result.discount_type === "free") {
-        fetchJob();
+        setPollingKey(k => k + 1);
       } else {
         setPromoApplied({ percent: result.discount_percent });
         fetchJob();
