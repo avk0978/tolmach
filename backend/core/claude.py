@@ -100,22 +100,82 @@ def extract_text_vision(pdf_path: str) -> list[dict]:
     return pages
 
 
-_BLOCK_BATCH_SIZE = 30  # max blocks per API call to avoid token overflow
+_BLOCK_BATCH_SIZE = 20
 
 
 def _parse_json_response(text: str) -> list | None:
     text = text.strip()
-    if text.startswith("```"):
-        parts = text.split("```")
-        # parts[1] is the content between first pair of backticks
-        body = parts[1]
-        if body.startswith("json"):
-            body = body[4:]
-        text = body.strip()
+    # Strip markdown code fences
+    if "```" in text:
+        import re as _re
+        m = _re.search(r'```(?:json)?\s*([\s\S]*?)```', text)
+        if m:
+            text = m.group(1).strip()
+    # Direct parse
     try:
         return json.loads(text)
     except json.JSONDecodeError:
-        return None
+        pass
+    # Find JSON array anywhere in the response
+    import re as _re
+    m = _re.search(r'(\[[\s\S]*\])', text)
+    if m:
+        try:
+            return json.loads(m.group(1))
+        except json.JSONDecodeError:
+            pass
+    return None
+
+
+_MATH_RULES = (
+    "STRICT RULES — violating any rule is an error:\n"
+    "1. Translate ONLY natural language (prose, headings, captions).\n"
+    "2. The following must appear in the output EXACTLY as in the input — "
+    "do NOT transliterate, substitute, or paraphrase them:\n"
+    "   • Greek letters: α β γ δ ε ζ η θ ι κ λ μ ν ξ π ρ σ τ υ φ χ ψ ω "
+    "Α Β Γ Δ Ε Ζ Η Θ Ι Κ Λ Μ Ν Ξ Π Ρ Σ Τ Υ Φ Χ Ψ Ω\n"
+    "   • Math operators: ∑ ∏ ∫ ∂ ∇ ∞ ≤ ≥ ≠ ≈ ∈ ∉ ⊂ ⊃ → ← ↔ ± × ÷ · √ ∧ ∨ ⊕ ‖\n"
+    "   • Unicode sub/superscripts: ₀₁₂₃₄₅₆₇₈₉ ⁰¹²³⁴⁵⁶⁷⁸⁹\n"
+    "   • Any expression that looks like a formula or variable name.\n"
+    "   • Abbreviations (EOF, API, O(N log N), etc.).\n"
+    "   EXAMPLE: '∏_{j=0}^{N−1}(x − xⱼ)' must stay '∏_{j=0}^{N−1}(x − xⱼ)' unchanged.\n"
+    "3. Keep the exact same number of elements in each 'lines' array.\n"
+    "4. Return ONLY a valid JSON array — no markdown, no explanation text.\n\n"
+)
+
+
+def _translate_block_fallback(
+    client,
+    model: str,
+    source_clause: str,
+    target_name: str,
+    block: dict,
+) -> list[str]:
+    """Translate a single block's lines when batch JSON approach fails."""
+    from core.extractor import normalize_ligatures
+    lines = [normalize_ligatures(l["text"]) for l in block["lines"]]
+    combined = "\n".join(lines)
+    prompt = (
+        f"Translate {source_clause}to {target_name}. "
+        + _MATH_RULES.replace("STRICT RULES", "Rules").split("4.")[0]
+        + "Return ONLY the translated text with the same number of lines.\n\n"
+        + combined
+    )
+    try:
+        msg = client.messages.create(
+            model=model,
+            max_tokens=2048,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        translated_lines = msg.content[0].text.strip().split("\n")
+        # Pad / trim to match original line count
+        orig_count = len(lines)
+        if len(translated_lines) >= orig_count:
+            return translated_lines[:orig_count]
+        # Fewer lines than expected — spread remainder into last line
+        return translated_lines + lines[len(translated_lines):]
+    except Exception:
+        return lines  # keep original on any error
 
 
 def translate_blocks(
@@ -127,7 +187,7 @@ def translate_blocks(
     """Translate text blocks for in-place PDF replacement.
 
     Returns a copy of blocks with lines[].text replaced by translated text.
-    Image blocks are returned unchanged.
+    Image blocks and formula fragments are returned unchanged.
     """
     from core.extractor import normalize_ligatures, is_formula_block
 
@@ -141,16 +201,9 @@ def translate_blocks(
         else ""
     )
 
-    prompt_rules = (
+    batch_prompt_prefix = (
         f"Translate these text blocks {source_clause}to {target_name}.\n\n"
-        "RULES:\n"
-        "- Keep ALL mathematical formulas, equations, and expressions EXACTLY as written\n"
-        "- Keep ALL Greek letters (α β γ δ ε θ λ μ π φ χ ψ ω Σ Π etc.) EXACTLY as written\n"
-        "- Keep ALL mathematical symbols (∑ ∏ ∫ ∂ ∇ ≥ ≤ ≠ ∈ ∉ ⊂ ⊃ → ∞ etc.) EXACTLY as written\n"
-        "- Keep ALL abbreviations (EOF, API, URL, etc.) EXACTLY as written\n"
-        "- Translate ONLY natural language prose, headings, captions, descriptions\n"
-        "- Preserve the exact number of items in each 'lines' array\n"
-        "- Return ONLY valid JSON — no markdown fences, no explanations\n\n"
+        + _MATH_RULES
     )
 
     # Collect translatable block indices (skip images and formula fragments)
@@ -160,24 +213,21 @@ def translate_blocks(
     ]
 
     result = [b.copy() for b in blocks]
-    # Deep-copy lines so we don't mutate the originals
     for i in text_indices:
         result[i] = {**blocks[i], "lines": [dict(l) for l in blocks[i]["lines"]]}
 
-    # Process in batches
+    # Process in batches; fall back to per-block on parse failure
     for batch_start in range(0, len(text_indices), _BLOCK_BATCH_SIZE):
         batch_idx = text_indices[batch_start: batch_start + _BLOCK_BATCH_SIZE]
 
-        input_data = []
-        for idx in batch_idx:
-            block = blocks[idx]
-            norm_lines = [normalize_ligatures(line["text"]) for line in block["lines"]]
-            input_data.append({"id": idx, "lines": norm_lines})
+        input_data = [
+            {"id": idx, "lines": [normalize_ligatures(l["text"]) for l in blocks[idx]["lines"]]}
+            for idx in batch_idx
+        ]
 
         prompt = (
-            prompt_rules
-            + f"INPUT:\n{json.dumps(input_data, ensure_ascii=False)}\n\n"
-            + "OUTPUT:"
+            batch_prompt_prefix
+            + f"INPUT:\n{json.dumps(input_data, ensure_ascii=False)}\n\nOUTPUT:"
         )
 
         message = client.messages.create(
@@ -187,16 +237,24 @@ def translate_blocks(
         )
 
         output_data = _parse_json_response(message.content[0].text)
+
         if output_data is None:
-            continue  # keep originals for this batch
+            # Batch failed — fall back to block-by-block translation
+            for idx in batch_idx:
+                translated_lines = _translate_block_fallback(
+                    client, model, source_clause, target_name, blocks[idx]
+                )
+                for j, line in enumerate(result[idx]["lines"]):
+                    if j < len(translated_lines):
+                        line["text"] = translated_lines[j]
+            continue
 
         output_map = {item["id"]: item["lines"] for item in output_data}
         for idx in batch_idx:
             if idx not in output_map:
                 continue
             translated_lines = output_map[idx]
-            original_lines = result[idx]["lines"]
-            for j, line in enumerate(original_lines):
+            for j, line in enumerate(result[idx]["lines"]):
                 if j < len(translated_lines):
                     line["text"] = translated_lines[j]
 
