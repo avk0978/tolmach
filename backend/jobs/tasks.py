@@ -5,7 +5,7 @@ import os
 from .models import TranslationJob
 from core.extractor import extract_auto, count_chars
 from core.claude import translate_chunks, calculate_price_cents
-from core.builder import build_docx
+from core.builder import build_docx, build_pdf
 
 
 @shared_task
@@ -67,11 +67,15 @@ def translate_job(job_id: str):
 
         output_dir = os.path.join(settings.MEDIA_ROOT, "results")
         os.makedirs(output_dir, exist_ok=True)
-        docx_filename = f"{job.id}.docx"
-        docx_path = os.path.join(output_dir, docx_filename)
-        build_docx(translated_pages, docx_path)
 
-        job.output_file = f"results/{docx_filename}"
+        if job.output_format == TranslationJob.OutputFormat.DOCX:
+            filename = f"{job.id}.docx"
+            build_docx(translated_pages, os.path.join(output_dir, filename))
+        else:
+            filename = f"{job.id}.pdf"
+            build_pdf(translated_pages, os.path.join(output_dir, filename))
+
+        job.output_file = f"results/{filename}"
         job.status = TranslationJob.Status.DONE
         job.save()
 

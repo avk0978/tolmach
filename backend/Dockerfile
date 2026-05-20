@@ -6,6 +6,7 @@ RUN apt-get update && apt-get install -y \
     tesseract-ocr-rus \
     libgl1 \
     libgomp1 \
+    fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
