@@ -127,20 +127,21 @@ def _parse_json_response(text: str) -> list | None:
     return None
 
 
-_MATH_RULES = (
-    "STRICT RULES — violating any rule is an error:\n"
-    "1. Translate ONLY natural language (prose, headings, captions).\n"
-    "2. The following must appear in the output EXACTLY as in the input — "
-    "do NOT transliterate, substitute, or paraphrase them:\n"
-    "   • Greek letters: α β γ δ ε ζ η θ ι κ λ μ ν ξ π ρ σ τ υ φ χ ψ ω "
-    "Α Β Γ Δ Ε Ζ Η Θ Ι Κ Λ Μ Ν Ξ Π Ρ Σ Τ Υ Φ Χ Ψ Ω\n"
-    "   • Math operators: ∑ ∏ ∫ ∂ ∇ ∞ ≤ ≥ ≠ ≈ ∈ ∉ ⊂ ⊃ → ← ↔ ± × ÷ · √ ∧ ∨ ⊕ ‖\n"
-    "   • Unicode sub/superscripts: ₀₁₂₃₄₅₆₇₈₉ ⁰¹²³⁴⁵⁶⁷⁸⁹\n"
-    "   • Any expression that looks like a formula or variable name.\n"
-    "   • Abbreviations (EOF, API, O(N log N), etc.).\n"
-    "   EXAMPLE: '∏_{j=0}^{N−1}(x − xⱼ)' must stay '∏_{j=0}^{N−1}(x − xⱼ)' unchanged.\n"
-    "3. Keep the exact same number of elements in each 'lines' array.\n"
-    "4. Return ONLY a valid JSON array — no markdown, no explanation text.\n\n"
+# Base rules shared between batch and fallback translation
+_MATH_RULES_BASE = (
+    "STRICT RULES:\n"
+    "1. Translate ALL natural language prose and headings.\n"
+    "   If a line contains BOTH mathematical notation AND prose, translate the prose\n"
+    "   portions and keep the mathematical portions exactly as-is.\n"
+    "2. Keep ALL mathematical content character-for-character exactly as in the input:\n"
+    "   • Greek: α β γ δ ε ζ η θ ι κ λ μ ν ξ π ρ σ τ υ φ χ ψ ω\n"
+    "     Α Β Γ Δ Ε Ζ Η Θ Ι Κ Λ Μ Ν Ξ Π Ρ Σ Τ Υ Φ Χ Ψ Ω\n"
+    "   • Operators: ∑ ∏ ∫ ∂ ∇ ∞ ≤ ≥ ≠ ≈ ∈ ∉ ⊂ ⊃ → ← ↔ ± × ÷ · √ ∧ ∨ ⊕ ‖\n"
+    "   • Sub/superscripts: ₀₁₂₃₄₅₆₇₈₉ ⁰¹²³⁴⁵⁶⁷⁸⁹\n"
+    "   • Variable names and abbreviations (x, N, k, EOF, O(N log N), etc.).\n"
+    "3. NEVER add LaTeX markup characters. Do NOT insert _ ^ { } that were absent from the input.\n"
+    "   WRONG: converting '∏N−1 j=0' to '∏_{j=0}^{N−1}' — this is FORBIDDEN.\n"
+    "   RIGHT: keep '∏N−1 j=0' exactly as '∏N−1 j=0'.\n"
 )
 
 
@@ -156,9 +157,9 @@ def _translate_block_fallback(
     lines = [normalize_ligatures(l["text"]) for l in block["lines"]]
     combined = "\n".join(lines)
     prompt = (
-        f"Translate {source_clause}to {target_name}. "
-        + _MATH_RULES.replace("STRICT RULES", "Rules").split("4.")[0]
-        + "Return ONLY the translated text with the same number of lines.\n\n"
+        f"Translate {source_clause}to {target_name}.\n"
+        + _MATH_RULES_BASE
+        + "\nReturn ONLY the translated text with the same number of lines.\n\n"
         + combined
     )
     try:
@@ -203,7 +204,9 @@ def translate_blocks(
 
     batch_prompt_prefix = (
         f"Translate these text blocks {source_clause}to {target_name}.\n\n"
-        + _MATH_RULES
+        + _MATH_RULES_BASE
+        + "4. Keep the exact same number of elements in each block's 'lines' array.\n"
+        + "5. Return ONLY a valid JSON array — no markdown, no explanation text.\n\n"
     )
 
     # Collect translatable block indices (skip images and formula fragments)
