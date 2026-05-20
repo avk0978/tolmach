@@ -25,6 +25,9 @@ services:
     depends_on:
       - redis
       - db
+    networks:
+      - default
+      - proxy
 
   celery:
     build: ./backend
@@ -41,6 +44,9 @@ services:
   frontend:
     build: ./frontend
     restart: unless-stopped
+    networks:
+      - default
+      - proxy
 
   nginx:
     image: nginx:alpine
@@ -59,3 +65,7 @@ volumes:
   pg_data:
   media_data:
   static_data:
+
+networks:
+  proxy:
+    external: true
