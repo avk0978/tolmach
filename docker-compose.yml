@@ -26,8 +26,10 @@ services:
       - redis
       - db
     networks:
-      - default
-      - proxy
+      default:
+      proxy:
+        aliases:
+          - tolmach_backend
 
   celery:
     build: ./backend
@@ -45,8 +47,10 @@ services:
     build: ./frontend
     restart: unless-stopped
     networks:
-      - default
-      - proxy
+      default:
+      proxy:
+        aliases:
+          - tolmach_frontend
 
   nginx:
     image: nginx:alpine
