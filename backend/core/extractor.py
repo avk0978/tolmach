@@ -19,25 +19,31 @@ def normalize_ligatures(text: str) -> str:
 
 def is_formula_block(lines: list[dict]) -> bool:
     """Return True if block looks like a math formula fragment that should not be touched."""
+    _, skip = _classify_lines(lines)
+    return skip is not None
+
+
+def _classify_lines(lines: list[dict]) -> tuple[bool, str | None]:
+    """Return (will_translate, skip_reason) for a text block's lines."""
     total_text = " ".join(line["text"] for line in lines)
     stripped = total_text.strip()
 
     if not stripped:
-        return True
-
-    # Very short text — almost certainly a formula component (subscript, coefficient, etc.)
+        return False, "порожній блок"
     if len(stripped) < 20:
-        return True
-
-    # Small font — superscripts / subscripts in equations
+        return False, f"короткий ({len(stripped)} симв.)"
     if lines and lines[0]["size"] < 9.0:
-        return True
-
-    # No natural-language word of 3+ letters — pure math notation
+        return False, f"дрібний шрифт ({lines[0]['size']:.1f}pt)"
     if not re.search(r'[a-zA-Zа-яА-ЯіїєёЁ]{3,}', stripped):
-        return True
+        return False, "лише формула (немає слова ≥3 літер)"
+    return True, None
 
-    return False
+
+def classify_block(block: dict) -> tuple[bool, str | None]:
+    """Return (will_translate, skip_reason) for any block (text or image)."""
+    if block["type"] == "image":
+        return False, "зображення"
+    return _classify_lines(block.get("lines", []))
 
 
 def is_scanned(pdf_path: str, threshold: float = 0.1) -> bool:

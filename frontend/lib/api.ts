@@ -1,4 +1,4 @@
-import { Job } from "./types";
+import { Job, DebugData } from "./types";
 
 const BASE = "/api";
 
@@ -31,6 +31,12 @@ export async function getJob(id: string): Promise<Job> {
 export async function getWayForPayData(jobId: string): Promise<import("@/components/PaymentForm").WfpData> {
   const res = await fetch(`${BASE}/billing/pay/${jobId}`, { method: "POST" });
   if (!res.ok) throw new Error("Payment init failed");
+  return res.json();
+}
+
+export async function getJobDebug(id: string): Promise<DebugData> {
+  const res = await fetch(`${BASE}/jobs/${id}/debug`);
+  if (!res.ok) throw new Error("Debug data unavailable");
   return res.json();
 }
 

@@ -26,6 +26,31 @@ export interface Job {
   download_url: string | null;
 }
 
+export interface DebugLine {
+  text: string;
+  size: number;
+  bold: boolean;
+  italic: boolean;
+}
+
+export interface DebugBlock {
+  index: number;
+  page: number;
+  type: "text" | "image";
+  will_translate: boolean;
+  skip_reason: string | null;
+  full_text: string | null;
+  lines: DebugLine[];
+}
+
+export interface DebugData {
+  filename: string;
+  total_blocks: number;
+  translatable: number;
+  skipped: number;
+  blocks: DebugBlock[];
+}
+
 export const LANGUAGES: Record<string, string> = {
   AUTO: "Визначити автоматично",
   RU: "Російська",

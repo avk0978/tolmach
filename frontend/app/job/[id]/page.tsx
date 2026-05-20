@@ -109,6 +109,14 @@ export default function JobPage() {
                   {LANGUAGES[job.source_lang] || job.source_lang} → {LANGUAGES[job.target_lang]}
                 </span>
               </div>
+              <div className="mt-3">
+                <Link
+                  href={`/job/${job.id}/debug`}
+                  className="text-xs text-gray-400 hover:text-blue-600 underline underline-offset-2"
+                >
+                  Аналіз блоків →
+                </Link>
+              </div>
             </div>
             <StatusBadge status={job.status} />
           </div>

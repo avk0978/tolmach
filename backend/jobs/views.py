@@ -8,6 +8,7 @@ from rest_framework.parsers import MultiPartParser
 from .models import TranslationJob
 from .serializers import JobUploadSerializer, JobStatusSerializer
 from .tasks import analyze_job
+from core.extractor import extract_blocks, classify_block
 
 
 class JobUploadView(APIView):
@@ -54,6 +55,53 @@ class JobStatusView(APIView):
             return Response({"error": "Job not found."}, status=status.HTTP_404_NOT_FOUND)
 
         return Response(JobStatusSerializer(job, context={"request": request}).data)
+
+
+class JobDebugView(APIView):
+    def get(self, request, job_id):
+        try:
+            job = TranslationJob.objects.get(id=job_id)
+        except TranslationJob.DoesNotExist:
+            return Response({"error": "Job not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if not job.input_file:
+            return Response({"error": "No input file."}, status=status.HTTP_400_BAD_REQUEST)
+
+        blocks = extract_blocks(job.input_file.path)
+        result = []
+        for i, block in enumerate(blocks):
+            will_translate, skip_reason = classify_block(block)
+            entry = {
+                "index": i + 1,
+                "page": block["page"],
+                "type": block["type"],
+                "will_translate": will_translate,
+                "skip_reason": skip_reason,
+                "full_text": None,
+                "lines": [],
+            }
+            if block["type"] == "text":
+                lines = block.get("lines", [])
+                entry["lines"] = [
+                    {
+                        "text": l["text"],
+                        "size": round(l["size"], 1),
+                        "bold": l.get("bold", False),
+                        "italic": l.get("italic", False),
+                    }
+                    for l in lines
+                ]
+                entry["full_text"] = "\n".join(l["text"] for l in lines)
+            result.append(entry)
+
+        translatable = sum(1 for b in result if b["will_translate"])
+        return Response({
+            "filename": job.original_filename,
+            "total_blocks": len(result),
+            "translatable": translatable,
+            "skipped": len(result) - translatable,
+            "blocks": result,
+        })
 
 
 class JobDownloadView(APIView):
