@@ -25,7 +25,5 @@ class JobStatusSerializer(serializers.ModelSerializer):
 
     def get_download_url(self, obj):
         if obj.status == TranslationJob.Status.DONE and obj.output_file:
-            request = self.context.get("request")
-            if request:
-                return request.build_absolute_uri(obj.output_file.url)
+            return f"/api/jobs/{obj.id}/download"
         return None

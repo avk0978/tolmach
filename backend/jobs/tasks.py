@@ -66,15 +66,12 @@ def translate_job(job_id: str):
             translated_pages.append({"page": page["page"], "text": translated_text})
 
         output_dir = os.path.join(settings.MEDIA_ROOT, "results")
-        output_filename = f"{job.id}.{job.output_format}"
-        output_path = os.path.join(output_dir, output_filename)
+        os.makedirs(output_dir, exist_ok=True)
+        docx_filename = f"{job.id}.docx"
+        docx_path = os.path.join(output_dir, docx_filename)
+        build_docx(translated_pages, docx_path)
 
-        if job.output_format == TranslationJob.OutputFormat.DOCX:
-            build_docx(translated_pages, output_path)
-        else:
-            build_docx(translated_pages, output_path.replace(".pdf", ".docx"))
-
-        job.output_file = f"results/{output_filename}"
+        job.output_file = f"results/{docx_filename}"
         job.status = TranslationJob.Status.DONE
         job.save()
 
