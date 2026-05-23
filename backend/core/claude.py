@@ -64,7 +64,7 @@ def extract_text_vision(pdf_path: str) -> list[dict]:
     doc = fitz.open(pdf_path)
     pages = []
     for i, page in enumerate(doc):
-        mat = fitz.Matrix(2.0, 2.0)  # 144 DPI — good quality, reasonable size
+        mat = fitz.Matrix(2.0, 2.0)
         pix = page.get_pixmap(matrix=mat)
         img_data = base64.standard_b64encode(pix.tobytes("png")).decode("utf-8")
 
@@ -102,32 +102,6 @@ def extract_text_vision(pdf_path: str) -> list[dict]:
 
 _BLOCK_BATCH_SIZE = 20
 
-
-def _parse_json_response(text: str) -> list | None:
-    text = text.strip()
-    # Strip markdown code fences
-    if "```" in text:
-        import re as _re
-        m = _re.search(r'```(?:json)?\s*([\s\S]*?)```', text)
-        if m:
-            text = m.group(1).strip()
-    # Direct parse
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        pass
-    # Find JSON array anywhere in the response
-    import re as _re
-    m = _re.search(r'(\[[\s\S]*\])', text)
-    if m:
-        try:
-            return json.loads(m.group(1))
-        except json.JSONDecodeError:
-            pass
-    return None
-
-
-# Base rules shared between batch and fallback translation
 _MATH_RULES_BASE = (
     "STRICT RULES:\n"
     "1. Translate ALL natural language prose and headings.\n"
@@ -145,6 +119,37 @@ _MATH_RULES_BASE = (
 )
 
 
+def _parse_json_response(text: str) -> list | None:
+    text = text.strip()
+    if "```" in text:
+        import re as _re
+        m = _re.search(r'```(?:json)?\s*([\s\S]*?)```', text)
+        if m:
+            text = m.group(1).strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    import re as _re
+    m = _re.search(r'(\[[\s\S]*\])', text)
+    if m:
+        try:
+            return json.loads(m.group(1))
+        except json.JSONDecodeError:
+            pass
+    return None
+
+
+def _prose_pairs(block: dict) -> list[tuple[int, str]]:
+    """Return (line_index, text) for prose-only lines in block."""
+    from core.extractor import normalize_ligatures
+    return [
+        (i, normalize_ligatures(l["text"]))
+        for i, l in enumerate(block["lines"])
+        if l.get("line_type", "prose") == "prose"
+    ]
+
+
 def _translate_block_fallback(
     client,
     model: str,
@@ -152,10 +157,14 @@ def _translate_block_fallback(
     target_name: str,
     block: dict,
 ) -> list[str]:
-    """Translate a single block's lines when batch JSON approach fails."""
-    from core.extractor import normalize_ligatures
-    lines = [normalize_ligatures(l["text"]) for l in block["lines"]]
-    combined = "\n".join(lines)
+    """Translate prose lines of a single block; return full line text list."""
+    pairs = _prose_pairs(block)
+    result = [l["text"] for l in block["lines"]]
+
+    if not pairs:
+        return result
+
+    combined = "\n".join(text for _, text in pairs)
     prompt = (
         f"Translate {source_clause}to {target_name}.\n"
         + _MATH_RULES_BASE
@@ -168,15 +177,13 @@ def _translate_block_fallback(
             max_tokens=2048,
             messages=[{"role": "user", "content": prompt}],
         )
-        translated_lines = msg.content[0].text.strip().split("\n")
-        # Pad / trim to match original line count
-        orig_count = len(lines)
-        if len(translated_lines) >= orig_count:
-            return translated_lines[:orig_count]
-        # Fewer lines than expected — spread remainder into last line
-        return translated_lines + lines[len(translated_lines):]
+        translated = msg.content[0].text.strip().split("\n")
+        for j, (line_idx, _) in enumerate(pairs):
+            if j < len(translated):
+                result[line_idx] = translated[j]
     except Exception:
-        return lines  # keep original on any error
+        pass
+    return result
 
 
 def translate_blocks(
@@ -187,10 +194,11 @@ def translate_blocks(
 ) -> list[dict]:
     """Translate text blocks for in-place PDF replacement.
 
-    Returns a copy of blocks with lines[].text replaced by translated text.
-    Image blocks and formula fragments are returned unchanged.
+    Only prose lines (line_type == 'prose') are sent to Claude.
+    Formula and code lines are preserved verbatim.
+    Blocks with no prose lines are returned unchanged.
     """
-    from core.extractor import normalize_ligatures, is_formula_block
+    from core.extractor import is_formula_block
 
     client = anthropic.Anthropic(api_key=settings.ANTHROPIC_API_KEY)
     model = "claude-haiku-4-5-20251001" if quality == "haiku" else "claude-sonnet-4-6"
@@ -209,22 +217,32 @@ def translate_blocks(
         + "5. Return ONLY a valid JSON array — no markdown, no explanation text.\n\n"
     )
 
-    # Collect translatable block indices (skip images and formula fragments)
+    # Collect blocks that have at least one prose line
     text_indices = [
         i for i, b in enumerate(blocks)
         if b["type"] == "text" and not is_formula_block(b["lines"])
     ]
 
+    # For each such block, precompute prose line pairs
+    prose_map: dict[int, list[tuple[int, str]]] = {
+        idx: _prose_pairs(blocks[idx])
+        for idx in text_indices
+    }
+    # Drop blocks where prose filtering left nothing (all formula/code)
+    text_indices = [idx for idx in text_indices if prose_map[idx]]
+
     result = [b.copy() for b in blocks]
     for i in text_indices:
         result[i] = {**blocks[i], "lines": [dict(l) for l in blocks[i]["lines"]]}
 
-    # Process in batches; fall back to per-block on parse failure
     for batch_start in range(0, len(text_indices), _BLOCK_BATCH_SIZE):
         batch_idx = text_indices[batch_start: batch_start + _BLOCK_BATCH_SIZE]
 
         input_data = [
-            {"id": idx, "lines": [normalize_ligatures(l["text"]) for l in blocks[idx]["lines"]]}
+            {
+                "id": idx,
+                "lines": [text for _, text in prose_map[idx]],
+            }
             for idx in batch_idx
         ]
 
@@ -242,7 +260,6 @@ def translate_blocks(
         output_data = _parse_json_response(message.content[0].text)
 
         if output_data is None:
-            # Batch failed — fall back to block-by-block translation
             for idx in batch_idx:
                 translated_lines = _translate_block_fallback(
                     client, model, source_clause, target_name, blocks[idx]
@@ -254,36 +271,34 @@ def translate_blocks(
 
         output_map = {item["id"]: item["lines"] for item in output_data}
 
-        # Collect blocks needing individual retry (missing from response or mostly unchanged)
         fallback_needed = []
         for idx in batch_idx:
-            orig_lines = [normalize_ligatures(l["text"]) for l in blocks[idx]["lines"]]
+            pairs = prose_map[idx]
+            orig_prose_texts = [text for _, text in pairs]
 
             if idx not in output_map:
                 fallback_needed.append(idx)
                 continue
 
             returned = output_map[idx]
-            # Count lines Claude returned unchanged (identical to original input)
             unchanged = sum(
-                1 for j, rl in enumerate(returned[: len(orig_lines)])
-                if rl.strip() == orig_lines[j].strip()
+                1 for j, rl in enumerate(returned[:len(orig_prose_texts)])
+                if rl.strip() == orig_prose_texts[j].strip()
             )
-            if unchanged > len(orig_lines) / 2:
-                # More than half of lines came back untranslated → retry individually
+            if unchanged > len(orig_prose_texts) / 2:
                 fallback_needed.append(idx)
             else:
-                for j, line in enumerate(result[idx]["lines"]):
+                for j, (line_idx, _) in enumerate(pairs):
                     if j < len(returned):
-                        line["text"] = returned[j]
+                        result[idx]["lines"][line_idx]["text"] = returned[j]
 
         for idx in fallback_needed:
-            translated = _translate_block_fallback(
+            translated_lines = _translate_block_fallback(
                 client, model, source_clause, target_name, blocks[idx]
             )
             for j, line in enumerate(result[idx]["lines"]):
-                if j < len(translated):
-                    line["text"] = translated[j]
+                if j < len(translated_lines):
+                    line["text"] = translated_lines[j]
 
     return result
 

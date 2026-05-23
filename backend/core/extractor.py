@@ -2,13 +2,23 @@ import fitz  # PyMuPDF
 import pytesseract
 from PIL import Image
 import io
-
 import re
 
 _LIGATURES = {
     'ﬁ': 'fi', 'ﬀ': 'ff', 'ﬃ': 'ffi', 'ﬄ': 'ffl',
     'ﬂ': 'fl', 'ﬅ': 'st', 'ﬆ': 'st',
 }
+
+_MATH_FONTS = (
+    "cmmi", "cmsy", "cmex", "cmbsy", "cmmib",
+    "msam", "msbm", "eufm", "eufb", "rsfs",
+    "symbol", "mtmi", "mtsy", "euler",
+)
+
+_CODE_FONTS = (
+    "courier", "consolas", "monaco", "inconsolata",
+    "mono", "code", "typewriter", "lucidatypewriter",
+)
 
 
 def normalize_ligatures(text: str) -> str:
@@ -17,17 +27,46 @@ def normalize_ligatures(text: str) -> str:
     return text
 
 
+def _font_line_type(font_name: str) -> str:
+    """Return 'formula', 'code', or 'prose' based on font name."""
+    fn = font_name.lower()
+    if any(m in fn for m in _MATH_FONTS):
+        return "formula"
+    if any(c in fn for c in _CODE_FONTS):
+        return "code"
+    return "prose"
+
+
 def is_formula_block(lines: list[dict]) -> bool:
-    """Return True if block looks like a math formula fragment that should not be touched."""
+    """Return True if ALL lines in block are formula or code (nothing to translate)."""
+    if not lines:
+        return True
+    if "line_type" in lines[0]:
+        return all(l["line_type"] in ("formula", "code") for l in lines)
+    # Fallback: text heuristics (for blocks without font metadata)
     _, skip = _classify_lines(lines)
     return skip is not None
 
 
 def _classify_lines(lines: list[dict]) -> tuple[bool, str | None]:
     """Return (will_translate, skip_reason) for a text block's lines."""
+    if not lines:
+        return False, "порожній блок"
+
+    # Font-based (preferred when line_type is set by extract_blocks)
+    if "line_type" in lines[0]:
+        types = {l["line_type"] for l in lines}
+        if types <= {"formula"}:
+            return False, "формула (математичний шрифт)"
+        if types <= {"code"}:
+            return False, "код (моноширинний шрифт)"
+        if types <= {"formula", "code"}:
+            return False, "формула/код"
+        return True, None  # has at least one prose line
+
+    # Text heuristics fallback
     total_text = " ".join(line["text"] for line in lines)
     stripped = total_text.strip()
-
     if not stripped:
         return False, "порожній блок"
     if len(stripped) < 20:
@@ -101,7 +140,7 @@ def extract_blocks(pdf_path: str) -> list[dict]:
     """Extract text and image blocks with coordinates for in-place PDF translation.
 
     Returns list of blocks:
-      Text block:  {page, bbox, type:"text", lines:[{text, size, color}]}
+      Text block:  {page, bbox, type:"text", lines:[{text, size, color, bold, italic, line_type}]}
       Image block: {page, bbox, type:"image", image_bytes: bytes}
     """
     doc = fitz.open(pdf_path)
@@ -117,7 +156,6 @@ def extract_blocks(pdf_path: str) -> list[dict]:
                     line_text = "".join(s["text"] for s in line["spans"])
                     if not line_text.strip():
                         continue
-                    # dominant size and color = from first non-space span
                     dominant = next(
                         (s for s in line["spans"] if s["text"].strip()),
                         line["spans"][0]
@@ -136,6 +174,7 @@ def extract_blocks(pdf_path: str) -> list[dict]:
                         "color": dominant["color"],
                         "bold": is_bold,
                         "italic": is_italic,
+                        "line_type": _font_line_type(font_name),
                     })
                 if lines:
                     result.append({

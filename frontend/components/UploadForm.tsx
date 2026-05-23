@@ -10,7 +10,6 @@ export default function UploadForm() {
   const [file, setFile] = useState<File | null>(null);
   const [sourceLang, setSourceLang] = useState("AUTO");
   const [targetLang, setTargetLang] = useState("RU");
-  const [outputFormat, setOutputFormat] = useState("docx");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [dragging, setDragging] = useState(false);
@@ -29,7 +28,7 @@ export default function UploadForm() {
     setLoading(true);
     setError("");
     try {
-      const job = await uploadJob(file, sourceLang, targetLang, outputFormat);
+      const job = await uploadJob(file, sourceLang, targetLang, "pdf");
       router.push(`/job/${job.id}`);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Помилка завантаження");
@@ -102,22 +101,6 @@ export default function UploadForm() {
             ))}
           </select>
         </div>
-      </div>
-
-      {/* Output format */}
-      <div className="flex gap-4">
-        {["docx", "pdf"].map((fmt) => (
-          <label key={fmt} className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="radio"
-              value={fmt}
-              checked={outputFormat === fmt}
-              onChange={() => setOutputFormat(fmt)}
-              className="accent-blue-600"
-            />
-            <span className="text-sm font-medium text-gray-700 uppercase">{fmt}</span>
-          </label>
-        ))}
       </div>
 
       {error && <p className="text-red-500 text-sm">{error}</p>}

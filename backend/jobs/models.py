@@ -16,7 +16,6 @@ class TranslationJob(models.Model):
         EXPIRED = "expired", "Expired"
 
     class OutputFormat(models.TextChoices):
-        DOCX = "docx", "DOCX"
         PDF = "pdf", "PDF"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -28,7 +27,7 @@ class TranslationJob(models.Model):
     original_filename = models.CharField(max_length=255)
     input_file = models.FileField(upload_to="uploads/")
     output_file = models.FileField(upload_to="results/", null=True, blank=True)
-    output_format = models.CharField(max_length=10, choices=OutputFormat.choices, default=OutputFormat.DOCX)
+    output_format = models.CharField(max_length=10, choices=OutputFormat.choices, default=OutputFormat.PDF)
 
     # Translation settings
     source_lang = models.CharField(max_length=10, default="AUTO")

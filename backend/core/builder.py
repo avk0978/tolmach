@@ -1,41 +1,18 @@
 import os
 import fitz
 from core.extractor import is_formula_block
-from docx import Document
-from docx.shared import Pt
 from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import cm
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, PageBreak
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 
 
-def build_docx(pages: list[dict], output_path: str) -> str:
-    doc = Document()
-    style = doc.styles["Normal"]
-    style.font.size = Pt(11)
-    style.font.name = "Times New Roman"
-
-    for i, page in enumerate(pages):
-        if i > 0:
-            doc.add_page_break()
-        header = doc.add_paragraph(f"— Page {page['page']} —")
-        header.runs[0].bold = True
-        for paragraph in page["text"].split("\n"):
-            if paragraph.strip():
-                doc.add_paragraph(paragraph.strip())
-
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    doc.save(output_path)
-    return output_path
-
-
 _DEJAVU_DIR = "/usr/share/fonts/truetype/dejavu"
 DEJAVU_FONT = f"{_DEJAVU_DIR}/DejaVuSans.ttf"
 DEJAVU_FONT_BOLD = f"{_DEJAVU_DIR}/DejaVuSans-Bold.ttf"
 
-# (bold, italic) → (fontfile, fontname_id)
 _DEJAVU_VARIANTS = {
     (False, False): (f"{_DEJAVU_DIR}/DejaVuSans.ttf",            "DejaVu"),
     (True,  False): (f"{_DEJAVU_DIR}/DejaVuSans-Bold.ttf",       "DejaVu-Bold"),
@@ -51,6 +28,7 @@ _HELV_VARIANTS = {
 
 
 def build_pdf(pages: list[dict], output_path: str) -> str:
+    """Build a new text-based PDF from translated pages (used for scanned input)."""
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
     if os.path.exists(DEJAVU_FONT):
@@ -62,13 +40,11 @@ def build_pdf(pages: list[dict], output_path: str) -> str:
         font_name = "Helvetica"
         font_bold = "Helvetica-Bold"
 
-    styles = getSampleStyleSheet()
     body_style = ParagraphStyle(
         "body",
         fontName=font_name,
         fontSize=11,
         leading=16,
-        leftIndent=0,
         spaceAfter=6,
     )
     header_style = ParagraphStyle(
@@ -97,8 +73,8 @@ def build_pdf(pages: list[dict], output_path: str) -> str:
         story.append(Spacer(1, 0.3 * cm))
         for line in page["text"].split("\n"):
             if line.strip():
-                safe_line = line.strip().replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-                story.append(Paragraph(safe_line, body_style))
+                safe = line.strip().replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                story.append(Paragraph(safe, body_style))
 
     doc.build(story)
     return output_path
@@ -122,7 +98,6 @@ def build_pdf_inplace(
     dejavu_available = os.path.exists(DEJAVU_FONT)
     doc = fitz.open(original_pdf_path)
 
-    # Group text blocks by page (1-indexed)
     page_blocks: dict[int, list[dict]] = {}
     for block in translated_blocks:
         if block["type"] == "text":
@@ -131,13 +106,13 @@ def build_pdf_inplace(
     for page_num_1, blocks in page_blocks.items():
         page = doc[page_num_1 - 1]
 
-        # First pass: redact only natural-language blocks (skip formula fragments)
+        # Redact only blocks that have at least one prose line
         for block in blocks:
             if not is_formula_block(block["lines"]):
                 page.add_redact_annot(fitz.Rect(block["bbox"]), fill=(1, 1, 1))
         page.apply_redactions()
 
-        # Second pass: insert translated text (same filter)
+        # Reinsert translated text for the same blocks
         for block in blocks:
             if is_formula_block(block["lines"]):
                 continue
@@ -159,7 +134,6 @@ def build_pdf_inplace(
 
             text = "\n".join(line["text"] for line in block["lines"])
 
-            # Proportionally reduce font size until text fits the block
             fontsize = dominant_size
             for _ in range(8):
                 kwargs = dict(

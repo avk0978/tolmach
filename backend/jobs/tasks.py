@@ -5,7 +5,7 @@ import os
 from .models import TranslationJob
 from core.extractor import extract_auto, extract_blocks, count_chars
 from core.claude import translate_chunks, translate_blocks, calculate_price_cents
-from core.builder import build_docx, build_pdf, build_pdf_inplace
+from core.builder import build_pdf, build_pdf_inplace
 
 
 @shared_task
@@ -57,32 +57,22 @@ def translate_job(job_id: str):
         quality = "sonnet" if job.char_count > 50_000 else "haiku"
         output_dir = os.path.join(settings.MEDIA_ROOT, "results")
         os.makedirs(output_dir, exist_ok=True)
+        filename = f"{job.id}.pdf"
+        output_path = os.path.join(output_dir, filename)
 
-        if job.output_format == TranslationJob.OutputFormat.DOCX:
+        if job.is_scanned:
+            # Scanned PDF: Vision OCR → translate text → build new text PDF
             pages, _ = extract_auto(job.input_file.path)
             translated_pages = [
                 {"page": p["page"], "text": translate_chunks(p["text"], job.source_lang, job.target_lang, quality)}
                 for p in pages
             ]
-            filename = f"{job.id}.docx"
-            build_docx(translated_pages, os.path.join(output_dir, filename))
-
-        elif job.is_scanned:
-            # Scanned PDF has no selectable text; build a new text-based PDF
-            pages, _ = extract_auto(job.input_file.path)
-            translated_pages = [
-                {"page": p["page"], "text": translate_chunks(p["text"], job.source_lang, job.target_lang, quality)}
-                for p in pages
-            ]
-            filename = f"{job.id}.pdf"
-            build_pdf(translated_pages, os.path.join(output_dir, filename))
-
+            build_pdf(translated_pages, output_path)
         else:
-            # Native PDF: in-place text replacement with layout preservation
+            # Native PDF: in-place block replacement with layout preservation
             blocks = extract_blocks(job.input_file.path)
             translated = translate_blocks(blocks, job.source_lang, job.target_lang, quality)
-            filename = f"{job.id}.pdf"
-            build_pdf_inplace(job.input_file.path, translated, os.path.join(output_dir, filename))
+            build_pdf_inplace(job.input_file.path, translated, output_path)
 
         job.output_file = f"results/{filename}"
         job.status = TranslationJob.Status.DONE

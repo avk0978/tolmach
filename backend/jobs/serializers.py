@@ -6,7 +6,7 @@ class JobUploadSerializer(serializers.Serializer):
     file = serializers.FileField()
     source_lang = serializers.CharField(max_length=10, default="AUTO")
     target_lang = serializers.CharField(max_length=10, default="RU")
-    output_format = serializers.ChoiceField(choices=["docx", "pdf"], default="docx")
+    output_format = serializers.ChoiceField(choices=["pdf"], default="pdf")
 
 
 class JobStatusSerializer(serializers.ModelSerializer):
