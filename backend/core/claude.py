@@ -140,13 +140,28 @@ def _parse_json_response(text: str) -> list | None:
     return None
 
 
+def _is_formula_line(line: dict) -> bool:
+    """Combined font + text heuristic check for a single line."""
+    import re as _re
+    if line.get("line_type", "prose") in ("formula", "code"):
+        return True
+    text = line["text"].strip()
+    if not text:
+        return True
+    if line.get("size", 10) < 9.0:
+        return True
+    if len(text) < 20 and not _re.search(r'[a-zA-Zа-яА-ЯіїєёЁ]{3,}', text):
+        return True
+    return False
+
+
 def _prose_pairs(block: dict) -> list[tuple[int, str]]:
     """Return (line_index, text) for prose-only lines in block."""
     from core.extractor import normalize_ligatures
     return [
         (i, normalize_ligatures(l["text"]))
         for i, l in enumerate(block["lines"])
-        if l.get("line_type", "prose") == "prose"
+        if not _is_formula_line(l)
     ]
 
 

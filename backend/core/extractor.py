@@ -38,14 +38,24 @@ def _font_line_type(font_name: str) -> str:
 
 
 def is_formula_block(lines: list[dict]) -> bool:
-    """Return True if ALL lines in block are formula or code (nothing to translate)."""
+    """Return True if block has nothing to translate (all formula/code by font or heuristics)."""
     if not lines:
         return True
-    if "line_type" in lines[0]:
-        return all(l["line_type"] in ("formula", "code") for l in lines)
-    # Fallback: text heuristics (for blocks without font metadata)
-    _, skip = _classify_lines(lines)
-    return skip is not None
+    # Font-based: all lines are math/code fonts
+    if all(l.get("line_type", "prose") in ("formula", "code") for l in lines):
+        return True
+    # Text heuristics: catches PDFs where math uses regular fonts
+    total_text = " ".join(l["text"] for l in lines)
+    stripped = total_text.strip()
+    if not stripped:
+        return True
+    if len(stripped) < 20:
+        return True
+    if lines[0].get("size", 10) < 9.0:
+        return True
+    if not re.search(r'[a-zA-Zа-яА-ЯіїєёЁ]{3,}', stripped):
+        return True
+    return False
 
 
 def _classify_lines(lines: list[dict]) -> tuple[bool, str | None]:
