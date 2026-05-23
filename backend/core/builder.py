@@ -80,6 +80,77 @@ def build_pdf(pages: list[dict], output_path: str) -> str:
     return output_path
 
 
+def build_pdf_debug(original_pdf_path: str, blocks: list[dict], output_path: str) -> str:
+    """Debug PDF: translatable blocks reinserted in blue; skipped blocks left as-is.
+    Every block gets a colored border and a green #N label."""
+    from core.extractor import is_formula_block
+
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    dejavu_available = os.path.exists(DEJAVU_FONT)
+    doc = fitz.open(original_pdf_path)
+
+    page_blocks: dict[int, list[tuple[int, dict]]] = {}
+    for i, block in enumerate(blocks):
+        if block["type"] == "text":
+            page_blocks.setdefault(block["page"], []).append((i + 1, block))
+
+    COLOR_TRANSLATE = (0.05, 0.35, 0.85)
+    COLOR_SKIP      = (0.85, 0.15, 0.05)
+    COLOR_LABEL     = (0.10, 0.55, 0.10)
+
+    for page_num_1, indexed_blocks in page_blocks.items():
+        page = doc[page_num_1 - 1]
+
+        # Redact only translatable blocks
+        for _, block in indexed_blocks:
+            if not is_formula_block(block["lines"]):
+                page.add_redact_annot(fitz.Rect(block["bbox"]), fill=(1, 1, 1))
+        page.apply_redactions()
+
+        for block_num, block in indexed_blocks:
+            bbox = fitz.Rect(block["bbox"])
+            will_translate = not is_formula_block(block["lines"])
+            border_color = COLOR_TRANSLATE if will_translate else COLOR_SKIP
+
+            page.draw_rect(bbox, color=border_color, width=0.5, overlay=True)
+            page.insert_text(
+                fitz.Point(bbox.x0 + 1, bbox.y0 + 6),
+                f"#{block_num}",
+                fontsize=5.5,
+                color=COLOR_LABEL,
+                overlay=True,
+            )
+
+            if will_translate:
+                text = "\n".join(l["text"] for l in block["lines"])
+                fontsize = block["lines"][0]["size"]
+
+                if dejavu_available:
+                    font_path, font_id = _DEJAVU_VARIANTS[(False, False)]
+                else:
+                    font_path, font_id = _HELV_VARIANTS[(False, False)]
+
+                kwargs = dict(
+                    fontsize=fontsize,
+                    fontname=font_id,
+                    color=COLOR_TRANSLATE,
+                    align=fitz.TEXT_ALIGN_LEFT,
+                    overlay=True,
+                )
+                if font_path:
+                    kwargs["fontfile"] = font_path
+
+                for _ in range(8):
+                    rc = page.insert_textbox(bbox, text, **kwargs)
+                    if rc >= 0:
+                        break
+                    kwargs["fontsize"] = round(kwargs["fontsize"] * 0.85, 2)
+
+    doc.save(output_path, garbage=4, deflate=True)
+    doc.close()
+    return output_path
+
+
 def _int_color_to_rgb(color: int) -> tuple[float, float, float]:
     r = ((color >> 16) & 0xFF) / 255
     g = ((color >> 8) & 0xFF) / 255

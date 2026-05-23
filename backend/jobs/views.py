@@ -9,6 +9,7 @@ from .models import TranslationJob
 from .serializers import JobUploadSerializer, JobStatusSerializer
 from .tasks import analyze_job
 from core.extractor import extract_blocks, classify_block
+from core.builder import build_pdf_debug
 
 
 class JobUploadView(APIView):
@@ -102,6 +103,30 @@ class JobDebugView(APIView):
             "skipped": len(result) - translatable,
             "blocks": result,
         })
+
+
+class JobDebugPdfView(APIView):
+    def get(self, request, job_id):
+        try:
+            job = TranslationJob.objects.get(id=job_id)
+        except TranslationJob.DoesNotExist:
+            return Response({"error": "Job not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if not job.input_file:
+            return Response({"error": "No input file."}, status=status.HTTP_400_BAD_REQUEST)
+
+        import tempfile
+        blocks = extract_blocks(job.input_file.path)
+        tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
+        tmp.close()
+        build_pdf_debug(job.input_file.path, blocks, tmp.name)
+
+        return FileResponse(
+            open(tmp.name, "rb"),
+            as_attachment=True,
+            filename=f"debug_{job.original_filename}",
+            content_type="application/pdf",
+        )
 
 
 class JobDownloadView(APIView):

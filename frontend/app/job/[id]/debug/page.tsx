@@ -146,6 +146,15 @@ export default function DebugPage() {
           </div>
         </div>
 
+        {/* Debug PDF download */}
+        <a
+          href={`/api/jobs/${id}/debug-pdf`}
+          target="_blank"
+          className="inline-block bg-gray-800 hover:bg-gray-900 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
+        >
+          Завантажити debug PDF
+        </a>
+
         {/* Filter tabs */}
         <div className="flex gap-2">
           {(["all", "translate", "skip"] as Filter[]).map((f) => (
