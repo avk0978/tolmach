@@ -9,6 +9,16 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 
 
+_STIX_DIR = "/usr/share/fonts/truetype/stix2"
+STIX_FONT = f"{_STIX_DIR}/STIXTwoText-Regular.ttf"
+
+_STIX_VARIANTS = {
+    (False, False): (f"{_STIX_DIR}/STIXTwoText-Regular.ttf",    "STIX-Regular"),
+    (True,  False): (f"{_STIX_DIR}/STIXTwoText-Bold.ttf",       "STIX-Bold"),
+    (False, True):  (f"{_STIX_DIR}/STIXTwoText-Italic.ttf",     "STIX-Italic"),
+    (True,  True):  (f"{_STIX_DIR}/STIXTwoText-BoldItalic.ttf", "STIX-BoldItalic"),
+}
+
 _DEJAVU_DIR = "/usr/share/fonts/truetype/dejavu"
 DEJAVU_FONT = f"{_DEJAVU_DIR}/DejaVuSans.ttf"
 DEJAVU_FONT_BOLD = f"{_DEJAVU_DIR}/DejaVuSans-Bold.ttf"
@@ -27,11 +37,29 @@ _HELV_VARIANTS = {
 }
 
 
+def _pick_font(is_bold: bool, is_italic: bool) -> tuple[str | None, str]:
+    """Return (font_path, font_id) using best available font.
+
+    STIX Two is preferred: covers Latin, Cyrillic and full math Unicode.
+    Falls back to DejaVu then built-in Helvetica.
+    """
+    if os.path.exists(STIX_FONT):
+        return _STIX_VARIANTS[(is_bold, is_italic)]
+    if os.path.exists(DEJAVU_FONT):
+        return _DEJAVU_VARIANTS[(is_bold, is_italic)]
+    return _HELV_VARIANTS[(is_bold, is_italic)]
+
+
 def build_pdf(pages: list[dict], output_path: str) -> str:
     """Build a new text-based PDF from translated pages (used for scanned input)."""
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
-    if os.path.exists(DEJAVU_FONT):
+    if os.path.exists(STIX_FONT):
+        pdfmetrics.registerFont(TTFont("STIX", STIX_FONT))
+        pdfmetrics.registerFont(TTFont("STIX-Bold", _STIX_VARIANTS[(True, False)][0]))
+        font_name = "STIX"
+        font_bold = "STIX-Bold"
+    elif os.path.exists(DEJAVU_FONT):
         pdfmetrics.registerFont(TTFont("DejaVu", DEJAVU_FONT))
         pdfmetrics.registerFont(TTFont("DejaVu-Bold", DEJAVU_FONT_BOLD))
         font_name = "DejaVu"
@@ -86,7 +114,6 @@ def build_pdf_debug(original_pdf_path: str, blocks: list[dict], output_path: str
     from core.extractor import is_formula_block
 
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    dejavu_available = os.path.exists(DEJAVU_FONT)
     doc = fitz.open(original_pdf_path)
 
     page_blocks: dict[int, list[tuple[int, dict]]] = {}
@@ -124,11 +151,7 @@ def build_pdf_debug(original_pdf_path: str, blocks: list[dict], output_path: str
             if will_translate:
                 text = "\n".join(l["text"] for l in block["lines"])
                 fontsize = block["lines"][0]["size"]
-
-                if dejavu_available:
-                    font_path, font_id = _DEJAVU_VARIANTS[(False, False)]
-                else:
-                    font_path, font_id = _HELV_VARIANTS[(False, False)]
+                font_path, font_id = _pick_font(False, False)
 
                 kwargs = dict(
                     fontsize=fontsize,
@@ -166,7 +189,6 @@ def build_pdf_inplace(
     """Replace text blocks in original PDF with translations, preserving layout."""
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
-    dejavu_available = os.path.exists(DEJAVU_FONT)
     doc = fitz.open(original_pdf_path)
 
     page_blocks: dict[int, list[dict]] = {}
@@ -198,10 +220,7 @@ def build_pdf_inplace(
             is_bold = first_line.get("bold", False)
             is_italic = first_line.get("italic", False)
 
-            if dejavu_available:
-                font_path, font_id = _DEJAVU_VARIANTS[(is_bold, is_italic)]
-            else:
-                font_path, font_id = _HELV_VARIANTS[(is_bold, is_italic)]
+            font_path, font_id = _pick_font(is_bold, is_italic)
 
             text = "\n".join(line["text"] for line in block["lines"])
 

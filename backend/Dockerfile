@@ -7,7 +7,17 @@ RUN apt-get update && apt-get install -y \
     libgl1 \
     libgomp1 \
     fonts-dejavu-core \
-    && rm -rf /var/lib/apt/lists/*
+    wget \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /usr/share/fonts/truetype/stix2 \
+    && wget -q -O /usr/share/fonts/truetype/stix2/STIXTwoText-Regular.ttf \
+       "https://raw.githubusercontent.com/stipub/stixfonts/master/fonts/static_ttf/STIXTwoText-Regular.ttf" \
+    && wget -q -O /usr/share/fonts/truetype/stix2/STIXTwoText-Bold.ttf \
+       "https://raw.githubusercontent.com/stipub/stixfonts/master/fonts/static_ttf/STIXTwoText-Bold.ttf" \
+    && wget -q -O /usr/share/fonts/truetype/stix2/STIXTwoText-Italic.ttf \
+       "https://raw.githubusercontent.com/stipub/stixfonts/master/fonts/static_ttf/STIXTwoText-Italic.ttf" \
+    && wget -q -O /usr/share/fonts/truetype/stix2/STIXTwoText-BoldItalic.ttf \
+       "https://raw.githubusercontent.com/stipub/stixfonts/master/fonts/static_ttf/STIXTwoText-BoldItalic.ttf"
 
 WORKDIR /app
 
