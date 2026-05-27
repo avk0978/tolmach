@@ -9,14 +9,14 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 
 
-_STIX_DIR = "/usr/share/fonts/truetype/stix2"
-STIX_FONT = f"{_STIX_DIR}/STIXTwoText-Regular.ttf"
+_STIX_DIR = "/usr/share/fonts/opentype/stix2"
+STIX_FONT = f"{_STIX_DIR}/STIXTwoText-Regular.otf"
 
 _STIX_VARIANTS = {
-    (False, False): (f"{_STIX_DIR}/STIXTwoText-Regular.ttf",    "STIX-Regular"),
-    (True,  False): (f"{_STIX_DIR}/STIXTwoText-Bold.ttf",       "STIX-Bold"),
-    (False, True):  (f"{_STIX_DIR}/STIXTwoText-Italic.ttf",     "STIX-Italic"),
-    (True,  True):  (f"{_STIX_DIR}/STIXTwoText-BoldItalic.ttf", "STIX-BoldItalic"),
+    (False, False): (f"{_STIX_DIR}/STIXTwoText-Regular.otf",    "STIX-Regular"),
+    (True,  False): (f"{_STIX_DIR}/STIXTwoText-Bold.otf",       "STIX-Bold"),
+    (False, True):  (f"{_STIX_DIR}/STIXTwoText-Italic.otf",     "STIX-Italic"),
+    (True,  True):  (f"{_STIX_DIR}/STIXTwoText-BoldItalic.otf", "STIX-BoldItalic"),
 }
 
 _DEJAVU_DIR = "/usr/share/fonts/truetype/dejavu"

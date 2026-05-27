@@ -9,15 +9,15 @@ RUN apt-get update && apt-get install -y \
     fonts-dejavu-core \
     wget \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /usr/share/fonts/truetype/stix2 \
-    && wget -q -O /usr/share/fonts/truetype/stix2/STIXTwoText-Regular.ttf \
-       "https://raw.githubusercontent.com/stipub/stixfonts/master/fonts/static_ttf/STIXTwoText-Regular.ttf" \
-    && wget -q -O /usr/share/fonts/truetype/stix2/STIXTwoText-Bold.ttf \
-       "https://raw.githubusercontent.com/stipub/stixfonts/master/fonts/static_ttf/STIXTwoText-Bold.ttf" \
-    && wget -q -O /usr/share/fonts/truetype/stix2/STIXTwoText-Italic.ttf \
-       "https://raw.githubusercontent.com/stipub/stixfonts/master/fonts/static_ttf/STIXTwoText-Italic.ttf" \
-    && wget -q -O /usr/share/fonts/truetype/stix2/STIXTwoText-BoldItalic.ttf \
-       "https://raw.githubusercontent.com/stipub/stixfonts/master/fonts/static_ttf/STIXTwoText-BoldItalic.ttf"
+    && mkdir -p /usr/share/fonts/opentype/stix2 \
+    && wget -q -O /tmp/stix2.zip "https://mirrors.ctan.org/fonts/stix2-otf.zip" \
+    && python3 -c "\
+import zipfile, shutil, os; \
+z = zipfile.ZipFile('/tmp/stix2.zip'); \
+names = ['STIXTwoText-Regular.otf','STIXTwoText-Bold.otf','STIXTwoText-Italic.otf','STIXTwoText-BoldItalic.otf']; \
+[z.extract('stix2-otf/'+n, '/tmp/stix2') for n in names]; \
+[shutil.move('/tmp/stix2/stix2-otf/'+n, '/usr/share/fonts/opentype/stix2/'+n) for n in names]" \
+    && rm -rf /tmp/stix2.zip /tmp/stix2
 
 WORKDIR /app
 
