@@ -31,6 +31,7 @@ export interface DebugLine {
   size: number;
   bold: boolean;
   italic: boolean;
+  line_type?: "prose" | "formula" | "code";
 }
 
 export interface DebugBlock {
@@ -45,6 +46,7 @@ export interface DebugBlock {
 
 export interface DebugData {
   filename: string;
+  variant: string;
   total_blocks: number;
   translatable: number;
   skipped: number;

@@ -20,6 +20,30 @@ _CODE_FONTS = (
     "mono", "code", "typewriter", "lucidatypewriter",
 )
 
+# Unicode ranges that indicate mathematical content
+_MATH_UNICODE_RANGES = (
+    (0x2200, 0x22FF),   # Mathematical Operators: ∈ ∏ ∑ ≤ ≠ ≈ ∓ −
+    (0x2100, 0x214F),   # Letterlike Symbols: ℓ ℝ ℤ ℕ ℂ ℱ
+    (0x1D400, 0x1D7FF), # Math Alphanumeric: 𝔽 𝒪 𝐚 𝛼 𝟎
+    (0x0391, 0x03C9),   # Greek: Α–Ω α–ω
+    (0x2070, 0x209F),   # Superscripts/Subscripts: ⁰¹²³ ₀₁₂₃
+    (0x27C0, 0x27EF),   # Misc Math Symbols-A: ⟦⟧
+    (0x2980, 0x29FF),   # Misc Math Symbols-B
+    (0x2A00, 0x2AFF),   # Supplemental Math Operators
+    (0x2308, 0x230B),   # Ceiling/Floor: ⌈⌉⌊⌋
+    (0x2C60, 0x2C7F),   # Latin Extended-C: ⱼ ᵢ (subscript letters)
+)
+
+
+def _has_math_unicode(text: str) -> bool:
+    """Return True if text contains any Unicode mathematical symbol."""
+    for ch in text:
+        cp = ord(ch)
+        for start, end in _MATH_UNICODE_RANGES:
+            if start <= cp <= end:
+                return True
+    return False
+
 
 def normalize_ligatures(text: str) -> str:
     for lig, rep in _LIGATURES.items():
@@ -37,14 +61,30 @@ def _font_line_type(font_name: str) -> str:
     return "prose"
 
 
+def _is_formula_line_text(line: dict) -> bool:
+    """Return True if a single line is purely mathematical (font + unicode + text heuristics)."""
+    if line.get("line_type", "prose") in ("formula", "code"):
+        return True
+    text = line["text"].strip()
+    if not text:
+        return True
+    if line.get("size", 10) < 9.0:
+        return True
+    if _has_math_unicode(text):
+        return True
+    if len(text) < 20 and not re.search(r'[a-zA-Zа-яА-ЯіїєёЁ]{3,}', text):
+        return True
+    return False
+
+
 def is_formula_block(lines: list[dict]) -> bool:
     """Return True if block has nothing to translate (all formula/code by font or heuristics)."""
     if not lines:
         return True
-    # Font-based: all lines are math/code fonts
-    if all(l.get("line_type", "prose") in ("formula", "code") for l in lines):
+    # All lines are formula/code by per-line check
+    if all(_is_formula_line_text(l) for l in lines):
         return True
-    # Text heuristics: catches PDFs where math uses regular fonts
+    # Remaining text heuristics on the block as a whole
     total_text = " ".join(l["text"] for l in lines)
     stripped = total_text.strip()
     if not stripped:
@@ -63,25 +103,35 @@ def _classify_lines(lines: list[dict]) -> tuple[bool, str | None]:
     if not lines:
         return False, "порожній блок"
 
-    # Font-based (preferred when line_type is set by extract_blocks)
-    if "line_type" in lines[0]:
-        types = {l["line_type"] for l in lines}
+    # Per-line check: if all lines are formula/code → skip block
+    if all(_is_formula_line_text(l) for l in lines):
+        # Determine most specific reason
+        types = {l.get("line_type", "prose") for l in lines}
         if types <= {"formula"}:
             return False, "формула (математичний шрифт)"
         if types <= {"code"}:
             return False, "код (моноширинний шрифт)"
-        if types <= {"formula", "code"}:
-            return False, "формула/код"
-        return True, None  # has at least one prose line
+        total_text = " ".join(l["text"] for l in lines).strip()
+        if _has_math_unicode(total_text):
+            return False, "математичні символи Unicode"
+        if len(total_text) < 20:
+            return False, f"короткий ({len(total_text)} симв.)"
+        return False, "формула/код"
 
-    # Text heuristics fallback
+    # Mixed block: has at least one prose line → will translate
+    # Report if any lines will be skipped
+    formula_lines = sum(1 for l in lines if _is_formula_line_text(l))
+    if formula_lines > 0:
+        return True, None  # will_translate=True, mixed content handled per-line
+
+    # Pure text heuristics on the block as a whole (fallback)
     total_text = " ".join(line["text"] for line in lines)
     stripped = total_text.strip()
     if not stripped:
         return False, "порожній блок"
     if len(stripped) < 20:
         return False, f"короткий ({len(stripped)} симв.)"
-    if lines and lines[0]["size"] < 9.0:
+    if lines[0].get("size", 10) < 9.0:
         return False, f"дрібний шрифт ({lines[0]['size']:.1f}pt)"
     if not re.search(r'[a-zA-Zа-яА-ЯіїєёЁ]{3,}', stripped):
         return False, "лише формула (немає слова ≥3 літер)"

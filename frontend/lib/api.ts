@@ -34,8 +34,9 @@ export async function getWayForPayData(jobId: string): Promise<import("@/compone
   return res.json();
 }
 
-export async function getJobDebug(id: string): Promise<DebugData> {
-  const res = await fetch(`${BASE}/jobs/${id}/debug`);
+export async function getJobDebug(id: string, vision = false): Promise<DebugData> {
+  const url = vision ? `${BASE}/jobs/${id}/debug?vision=1` : `${BASE}/jobs/${id}/debug`;
+  const res = await fetch(url);
   if (!res.ok) throw new Error("Debug data unavailable");
   return res.json();
 }

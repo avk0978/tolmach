@@ -141,7 +141,8 @@ def _parse_json_response(text: str) -> list | None:
 
 
 def _is_formula_line(line: dict) -> bool:
-    """Combined font + text heuristic check for a single line."""
+    """Combined font + unicode + text heuristic check for a single line."""
+    from core.extractor import _has_math_unicode
     import re as _re
     if line.get("line_type", "prose") in ("formula", "code"):
         return True
@@ -149,6 +150,8 @@ def _is_formula_line(line: dict) -> bool:
     if not text:
         return True
     if line.get("size", 10) < 9.0:
+        return True
+    if _has_math_unicode(text):
         return True
     if len(text) < 20 and not _re.search(r'[a-zA-Zа-яА-ЯіїєёЁ]{3,}', text):
         return True
@@ -315,6 +318,97 @@ def translate_blocks(
                 if j < len(translated_lines):
                     line["text"] = translated_lines[j]
 
+    return result
+
+
+def vision_refine_blocks(
+    blocks: list[dict],
+    pdf_path: str,
+    quality: str = "haiku",
+) -> list[dict]:
+    """Variant 4: use Claude Vision to reclassify ambiguous blocks page by page.
+
+    Sends each page as an image together with the extracted block texts.
+    Returns refined blocks where Vision-identified formula blocks have all
+    lines marked as line_type='formula'.
+    """
+    import fitz as _fitz
+
+    client = anthropic.Anthropic(api_key=settings.ANTHROPIC_API_KEY)
+    model = "claude-haiku-4-5-20251001" if quality == "haiku" else "claude-sonnet-4-6"
+
+    # Group text blocks by page (index in original list, block dict)
+    page_blocks: dict[int, list[tuple[int, dict]]] = {}
+    for i, block in enumerate(blocks):
+        if block["type"] == "text":
+            page_blocks.setdefault(block["page"], []).append((i, block))
+
+    doc = _fitz.open(pdf_path)
+    result = [b.copy() for b in blocks]
+
+    for page_num, indexed_blocks in page_blocks.items():
+        page = doc[page_num - 1]
+        mat = _fitz.Matrix(1.5, 1.5)
+        pix = page.get_pixmap(matrix=mat)
+        img_b64 = base64.standard_b64encode(pix.tobytes("png")).decode()
+
+        block_list = [
+            {"id": idx, "text": " ".join(l["text"] for l in block["lines"])}
+            for idx, block in indexed_blocks
+        ]
+
+        prompt = (
+            "You are analyzing a page from a mathematical academic PDF.\n"
+            "Below is a JSON list of text blocks extracted from this page.\n\n"
+            "Task: identify which blocks are PURELY mathematical formulas "
+            "(no natural language sentence or heading that needs translation).\n\n"
+            "Classify as formula: equations, variable definitions, set notation, "
+            "Big-O expressions, isolated math symbols or variables, display math.\n"
+            "Classify as prose: sentences, paragraphs, section headings, figure captions "
+            "that contain real words.\n\n"
+            "Return ONLY a JSON array of block ids that are purely formulas. "
+            "Example: [2, 7, 15]\n\n"
+            f"BLOCKS:\n{json.dumps(block_list, ensure_ascii=False)}"
+        )
+
+        try:
+            msg = client.messages.create(
+                model=model,
+                max_tokens=512,
+                messages=[{
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": "image/png",
+                                "data": img_b64,
+                            },
+                        },
+                        {"type": "text", "text": prompt},
+                    ],
+                }],
+            )
+            formula_ids = _parse_json_response(msg.content[0].text)
+        except Exception:
+            continue
+
+        if not isinstance(formula_ids, list):
+            continue
+
+        formula_id_set = set(formula_ids)
+        for idx, block in indexed_blocks:
+            if idx in formula_id_set:
+                result[idx] = {
+                    **blocks[idx],
+                    "lines": [
+                        {**l, "line_type": "formula"}
+                        for l in blocks[idx]["lines"]
+                    ],
+                }
+
+    doc.close()
     return result
 
 

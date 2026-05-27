@@ -68,7 +68,14 @@ class JobDebugView(APIView):
         if not job.input_file:
             return Response({"error": "No input file."}, status=status.HTTP_400_BAD_REQUEST)
 
+        use_vision = request.query_params.get("vision") == "1"
+
         blocks = extract_blocks(job.input_file.path)
+
+        if use_vision:
+            from core.claude import vision_refine_blocks
+            blocks = vision_refine_blocks(blocks, job.input_file.path, quality="haiku")
+
         result = []
         for i, block in enumerate(blocks):
             will_translate, skip_reason = classify_block(block)
@@ -89,6 +96,7 @@ class JobDebugView(APIView):
                         "size": round(l["size"], 1),
                         "bold": l.get("bold", False),
                         "italic": l.get("italic", False),
+                        "line_type": l.get("line_type", "prose"),
                     }
                     for l in lines
                 ]
@@ -98,6 +106,7 @@ class JobDebugView(APIView):
         translatable = sum(1 for b in result if b["will_translate"])
         return Response({
             "filename": job.original_filename,
+            "variant": "v4-vision" if use_vision else "v1-unicode",
             "total_blocks": len(result),
             "translatable": translatable,
             "skipped": len(result) - translatable,
