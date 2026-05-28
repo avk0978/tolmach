@@ -84,14 +84,27 @@ def _is_formula_line_text(line: dict) -> bool:
 
 
 def is_formula_block(lines: list[dict]) -> bool:
-    """Return True if block has nothing to translate (all lines are formula/code)."""
+    """Return True if block has nothing to translate.
+
+    A block is formula if:
+    - all lines are font-classified as formula/code, OR
+    - all lines have tiny font (footnotes, page numbers), OR
+    - total text has no real prose word (sequence of 3+ alphabetic characters) —
+      this catches math-only blocks like 'x −xj', 'k=0,k6=j', 'N−1' that contain
+      parentheses/digits in prose-classified fonts (HFBR10/HFBR8) but are not prose.
+    """
     if not lines:
         return True
     if all(_is_formula_line_text(l) for l in lines):
         return True
     if all(l.get("size", 10) < 9.0 for l in lines):
         return True
-    return not " ".join(l["text"] for l in lines).strip()
+    total_text = " ".join(l["text"] for l in lines).strip()
+    if not total_text:
+        return True
+    if not re.search(r'[a-zA-Zа-яА-ЯіїєёЁ]{3,}', total_text):
+        return True
+    return False
 
 
 def _classify_lines(lines: list[dict]) -> tuple[bool, str | None]:
