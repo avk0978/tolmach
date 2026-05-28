@@ -7,6 +7,7 @@ RUN apt-get update && apt-get install -y \
     libgl1 \
     libgomp1 \
     fonts-dejavu-core \
+    fonts-dejavu-extra \
     wget \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /usr/share/fonts/opentype/stix2 \

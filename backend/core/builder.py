@@ -42,11 +42,19 @@ def _pick_font(is_bold: bool, is_italic: bool) -> tuple[str | None, str]:
 
     DejaVu is preferred: correct sans-serif metrics, full Cyrillic coverage.
     STIX Two as fallback, then built-in Helvetica.
+    Falls back to non-italic variant if the specific file is missing.
     """
-    if os.path.exists(DEJAVU_FONT):
-        return _DEJAVU_VARIANTS[(is_bold, is_italic)]
-    if os.path.exists(STIX_FONT):
-        return _STIX_VARIANTS[(is_bold, is_italic)]
+    for variants in (_DEJAVU_VARIANTS, _STIX_VARIANTS):
+        base_path = variants[(False, False)][0]
+        if not base_path or not os.path.exists(base_path):
+            continue
+        path, name = variants[(is_bold, is_italic)]
+        if path and os.path.exists(path):
+            return path, name
+        # Oblique/italic file missing — fall back to upright variant
+        path, name = variants[(is_bold, False)]
+        if path and os.path.exists(path):
+            return path, name
     return _HELV_VARIANTS[(is_bold, is_italic)]
 
 
