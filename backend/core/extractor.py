@@ -246,6 +246,12 @@ def extract_blocks(pdf_path: str) -> list[dict]:
                     else:
                         line_type = "mixed"
 
+                    # Mixed line with no real prose word → formula notation (e.g. subscript indices)
+                    if line_type == "mixed" and not re.search(
+                        r'[a-zA-Zа-яА-ЯіїєёЁ]{3,}', line_text
+                    ):
+                        line_type = "formula"
+
                     dominant = next(
                         (s for s in line["spans"] if s["text"].strip()),
                         line["spans"][0]
