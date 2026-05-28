@@ -10,9 +10,13 @@ _LIGATURES = {
 }
 
 _MATH_FONTS = (
+    # Standard LaTeX math fonts
     "cmmi", "cmsy", "cmex", "cmbsy", "cmmib",
     "msam", "msbm", "eufm", "eufb", "rsfs",
     "symbol", "mtmi", "mtsy", "euler",
+    # Suffix patterns for obfuscated/renamed fonts (e.g. HFBRSY10 = CMSY, HFBRBS10 = MSBM)
+    # "SY" = symbol/operator fonts, "BS" = blackboard-bold (𝔽, ℝ, etc.)
+    "sy", "bs",
 )
 
 _CODE_FONTS = (
