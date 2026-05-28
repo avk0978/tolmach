@@ -105,8 +105,6 @@ _BLOCK_BATCH_SIZE = 20
 _MATH_RULES_BASE = (
     "STRICT RULES:\n"
     "1. Translate ALL natural language prose and headings.\n"
-    "   If a line contains BOTH mathematical notation AND prose, translate the prose\n"
-    "   portions and keep the mathematical portions exactly as-is.\n"
     "2. Keep ALL mathematical content character-for-character exactly as in the input:\n"
     "   • Greek: α β γ δ ε ζ η θ ι κ λ μ ν ξ π ρ σ τ υ φ χ ψ ω\n"
     "     Α Β Γ Δ Ε Ζ Η Θ Ι Κ Λ Μ Ν Ξ Π Ρ Σ Τ Υ Φ Χ Ψ Ω\n"
@@ -116,6 +114,8 @@ _MATH_RULES_BASE = (
     "3. NEVER add LaTeX markup characters. Do NOT insert _ ^ { } that were absent from the input.\n"
     "   WRONG: converting '∏N−1 j=0' to '∏_{j=0}^{N−1}' — this is FORBIDDEN.\n"
     "   RIGHT: keep '∏N−1 j=0' exactly as '∏N−1 j=0'.\n"
+    "4. '[F]' markers are formula placeholders. Keep every '[F]' exactly as '[F]' "
+    "in its original position — do not translate, remove, or move them.\n"
 )
 
 
@@ -141,31 +141,54 @@ def _parse_json_response(text: str) -> list | None:
 
 
 def _is_formula_line(line: dict) -> bool:
-    """Combined font + unicode + text heuristic check for a single line."""
-    from core.extractor import _has_math_unicode
-    import re as _re
-    if line.get("line_type", "prose") in ("formula", "code"):
+    """Return True if line has no translatable prose content."""
+    lt = line.get("line_type", "prose")
+    if lt in ("formula", "code"):
         return True
+    if lt == "mixed":
+        return False
+    # Fallback heuristics for lines without segment data
+    import re as _re
     text = line["text"].strip()
     if not text:
         return True
     if line.get("size", 10) < 9.0:
-        return True
-    if _has_math_unicode(text):
         return True
     if len(text) < 20 and not _re.search(r'[a-zA-Zа-яА-ЯіїєёЁ]{3,}', text):
         return True
     return False
 
 
-def _prose_pairs(block: dict) -> list[tuple[int, str]]:
-    """Return (line_index, text) for prose-only lines in block."""
+def _build_line_placeholder(line: dict) -> str:
+    """Build translation input for a line: prose text with [F] for formula/code segments."""
     from core.extractor import normalize_ligatures
-    return [
-        (i, normalize_ligatures(l["text"]))
-        for i, l in enumerate(block["lines"])
-        if not _is_formula_line(l)
-    ]
+    segments = line.get("segments")
+    if not segments:
+        return normalize_ligatures(line["text"])
+    parts = []
+    for seg in segments:
+        if seg["type"] == "prose":
+            parts.append(normalize_ligatures(seg["text"]))
+        else:
+            parts.append("[F]")
+    return "".join(parts)
+
+
+def _prose_pairs(block: dict) -> list[tuple[int, str]]:
+    """Return (line_index, placeholder_text) for lines with prose content.
+
+    Mixed lines yield placeholder text like "prose text [F] more prose" where
+    [F] marks formula/code segments that will be preserved in-place by the builder.
+    """
+    result = []
+    for i, l in enumerate(block["lines"]):
+        if _is_formula_line(l):
+            continue
+        text = _build_line_placeholder(l)
+        stripped = text.strip()
+        if stripped and stripped != "[F]":
+            result.append((i, text))
+    return result
 
 
 def _translate_block_fallback(

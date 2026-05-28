@@ -40,13 +40,13 @@ _HELV_VARIANTS = {
 def _pick_font(is_bold: bool, is_italic: bool) -> tuple[str | None, str]:
     """Return (font_path, font_id) using best available font.
 
-    STIX Two is preferred: covers Latin, Cyrillic and full math Unicode.
-    Falls back to DejaVu then built-in Helvetica.
+    DejaVu is preferred: correct sans-serif metrics, full Cyrillic coverage.
+    STIX Two as fallback, then built-in Helvetica.
     """
-    if os.path.exists(STIX_FONT):
-        return _STIX_VARIANTS[(is_bold, is_italic)]
     if os.path.exists(DEJAVU_FONT):
         return _DEJAVU_VARIANTS[(is_bold, is_italic)]
+    if os.path.exists(STIX_FONT):
+        return _STIX_VARIANTS[(is_bold, is_italic)]
     return _HELV_VARIANTS[(is_bold, is_italic)]
 
 
@@ -105,6 +105,61 @@ def build_pdf(pages: list[dict], output_path: str) -> str:
                 story.append(Paragraph(safe, body_style))
 
     doc.build(story)
+    return output_path
+
+
+_RED_FILL = (1.0, 0.82, 0.82)
+_RED_BORDER = (0.85, 0.0, 0.0)
+
+
+def build_pdf_highlight_skipped(
+    original_pdf_path: str,
+    blocks: list[dict],
+    output_path: str,
+) -> str:
+    """Return original PDF with red highlights over regions that won't be translated.
+
+    - Entire formula/code blocks → filled red rectangle.
+    - Formula/code lines inside mixed blocks → filled red rectangle on line bbox.
+    - Formula segments inside mixed lines → lighter border on segment bbox.
+    """
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    doc = fitz.open(original_pdf_path)
+
+    page_blocks: dict[int, list[dict]] = {}
+    for block in blocks:
+        if block["type"] == "text":
+            page_blocks.setdefault(block["page"], []).append(block)
+
+    for page_num_1, blk_list in page_blocks.items():
+        page = doc[page_num_1 - 1]
+        for block in blk_list:
+            if is_formula_block(block["lines"]):
+                page.draw_rect(
+                    fitz.Rect(block["bbox"]),
+                    color=_RED_BORDER, fill=_RED_FILL,
+                    fill_opacity=0.4, width=0.8, overlay=True,
+                )
+            else:
+                for line in block["lines"]:
+                    lt = line.get("line_type", "prose")
+                    if lt in ("formula", "code") and line.get("bbox"):
+                        page.draw_rect(
+                            fitz.Rect(line["bbox"]),
+                            color=_RED_BORDER, fill=_RED_FILL,
+                            fill_opacity=0.4, width=0.8, overlay=True,
+                        )
+                    elif lt == "mixed":
+                        for seg in line.get("segments", []):
+                            if seg["type"] in ("formula", "code"):
+                                page.draw_rect(
+                                    fitz.Rect(seg["bbox"]),
+                                    color=_RED_BORDER, fill=_RED_FILL,
+                                    fill_opacity=0.3, width=0.5, overlay=True,
+                                )
+
+    doc.save(output_path, garbage=4, deflate=True)
+    doc.close()
     return output_path
 
 
@@ -181,14 +236,45 @@ def _int_color_to_rgb(color: int) -> tuple[float, float, float]:
     return (r, g, b)
 
 
+def _insert_textbox_fit(
+    page,
+    bbox: fitz.Rect,
+    text: str,
+    fontsize: float,
+    font_path: str | None,
+    font_id: str,
+    color: tuple,
+) -> None:
+    """Insert text into bbox, shrinking font up to 8× if it overflows."""
+    for _ in range(8):
+        kwargs = dict(
+            fontsize=fontsize,
+            fontname=font_id,
+            color=color,
+            align=fitz.TEXT_ALIGN_LEFT,
+            overlay=True,
+        )
+        if font_path:
+            kwargs["fontfile"] = font_path
+        rc = page.insert_textbox(bbox, text, **kwargs)
+        if rc >= 0:
+            break
+        fontsize = round(fontsize * 0.85, 2)
+
+
 def build_pdf_inplace(
     original_pdf_path: str,
     translated_blocks: list[dict],
     output_path: str,
 ) -> str:
-    """Replace text blocks in original PDF with translations, preserving layout."""
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    """Replace prose spans in original PDF with translations, leaving formula spans untouched.
 
+    For each translatable line:
+      - "prose" lines: redact entire line bbox, rewrite translated text.
+      - "mixed" lines: redact only prose-segment bboxes; formula segments keep original fonts.
+    Formula/code lines are skipped entirely — original text and fonts are preserved.
+    """
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
     doc = fitz.open(original_pdf_path)
 
     page_blocks: dict[int, list[dict]] = {}
@@ -199,47 +285,59 @@ def build_pdf_inplace(
     for page_num_1, blocks in page_blocks.items():
         page = doc[page_num_1 - 1]
 
-        # Redact only blocks that have at least one prose line
-        for block in blocks:
-            if not is_formula_block(block["lines"]):
-                page.add_redact_annot(fitz.Rect(block["bbox"]), fill=(1, 1, 1))
-        page.apply_redactions()
-
-        # Reinsert translated text for the same blocks
+        # Step 1: collect redact annotations for prose/mixed lines
         for block in blocks:
             if is_formula_block(block["lines"]):
                 continue
-            bbox = fitz.Rect(block["bbox"])
-            if not block["lines"]:
+            for line in block["lines"]:
+                lt = line.get("line_type", "prose")
+                if lt in ("formula", "code"):
+                    continue
+                segments = line.get("segments", [])
+                if not segments or lt == "prose":
+                    # Pure prose: redact full line bbox
+                    page.add_redact_annot(
+                        fitz.Rect(line.get("bbox") or block["bbox"]), fill=(1, 1, 1)
+                    )
+                else:
+                    # Mixed: redact only prose-segment bboxes
+                    for seg in segments:
+                        if seg["type"] == "prose":
+                            page.add_redact_annot(fitz.Rect(seg["bbox"]), fill=(1, 1, 1))
+
+        page.apply_redactions()
+
+        # Step 2: write translated text into the cleared areas
+        for block in blocks:
+            if is_formula_block(block["lines"]):
                 continue
+            for line in block["lines"]:
+                lt = line.get("line_type", "prose")
+                if lt in ("formula", "code"):
+                    continue
 
-            first_line = block["lines"][0]
-            dominant_size = first_line["size"]
-            raw_color = first_line["color"]
-            color = _int_color_to_rgb(raw_color) if isinstance(raw_color, int) else (0, 0, 0)
-            is_bold = first_line.get("bold", False)
-            is_italic = first_line.get("italic", False)
+                translated = line["text"]
+                fontsize = line["size"]
+                raw_color = line["color"]
+                color = _int_color_to_rgb(raw_color) if isinstance(raw_color, int) else (0, 0, 0)
+                font_path, font_id = _pick_font(line.get("bold", False), line.get("italic", False))
+                segments = line.get("segments", [])
 
-            font_path, font_id = _pick_font(is_bold, is_italic)
-
-            text = "\n".join(line["text"] for line in block["lines"])
-
-            fontsize = dominant_size
-            for _ in range(8):
-                kwargs = dict(
-                    fontsize=fontsize,
-                    fontname=font_id,
-                    color=color,
-                    align=fitz.TEXT_ALIGN_LEFT,
-                    overlay=True,
-                )
-                if font_path:
-                    kwargs["fontfile"] = font_path
-
-                rc = page.insert_textbox(bbox, text, **kwargs)
-                if rc >= 0:
-                    break
-                fontsize = round(fontsize * 0.85, 2)
+                if not segments or lt == "prose" or "[F]" not in translated:
+                    # Pure prose line: write full translated text to line bbox
+                    bbox = fitz.Rect(line.get("bbox") or block["bbox"])
+                    _insert_textbox_fit(page, bbox, translated, fontsize, font_path, font_id, color)
+                else:
+                    # Mixed line: split by [F] placeholders, write each prose part to its segment bbox
+                    prose_segs = [s for s in segments if s["type"] == "prose"]
+                    parts = [p.strip() for p in translated.split("[F]") if p.strip()]
+                    for i, text in enumerate(parts):
+                        if i >= len(prose_segs):
+                            break
+                        _insert_textbox_fit(
+                            page, fitz.Rect(prose_segs[i]["bbox"]),
+                            text, fontsize, font_path, font_id, color,
+                        )
 
     doc.save(output_path, garbage=4, deflate=True)
     doc.close()

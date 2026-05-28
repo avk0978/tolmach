@@ -62,15 +62,17 @@ def _font_line_type(font_name: str) -> str:
 
 
 def _is_formula_line_text(line: dict) -> bool:
-    """Return True if a single line is purely mathematical (font + unicode + text heuristics)."""
-    if line.get("line_type", "prose") in ("formula", "code"):
+    """Return True if a line has no translatable prose content."""
+    lt = line.get("line_type", "prose")
+    if lt in ("formula", "code"):
         return True
+    if lt == "mixed":
+        return False
+    # Fallback heuristics for prose lines or old data without segment info
     text = line["text"].strip()
     if not text:
         return True
     if line.get("size", 10) < 9.0:
-        return True
-    if _has_math_unicode(text):
         return True
     if len(text) < 20 and not re.search(r'[a-zA-Zа-яА-ЯіїєёЁ]{3,}', text):
         return True
@@ -78,24 +80,14 @@ def _is_formula_line_text(line: dict) -> bool:
 
 
 def is_formula_block(lines: list[dict]) -> bool:
-    """Return True if block has nothing to translate (all formula/code by font or heuristics)."""
+    """Return True if block has nothing to translate (all lines are formula/code)."""
     if not lines:
         return True
-    # All lines are formula/code by per-line check
     if all(_is_formula_line_text(l) for l in lines):
         return True
-    # Remaining text heuristics on the block as a whole
-    total_text = " ".join(l["text"] for l in lines)
-    stripped = total_text.strip()
-    if not stripped:
+    if all(l.get("size", 10) < 9.0 for l in lines):
         return True
-    if len(stripped) < 20:
-        return True
-    if lines[0].get("size", 10) < 9.0:
-        return True
-    if not re.search(r'[a-zA-Zа-яА-ЯіїєёЁ]{3,}', stripped):
-        return True
-    return False
+    return not " ".join(l["text"] for l in lines).strip()
 
 
 def _classify_lines(lines: list[dict]) -> tuple[bool, str | None]:
@@ -103,38 +95,21 @@ def _classify_lines(lines: list[dict]) -> tuple[bool, str | None]:
     if not lines:
         return False, "порожній блок"
 
-    # Per-line check: if all lines are formula/code → skip block
-    if all(_is_formula_line_text(l) for l in lines):
-        # Determine most specific reason
+    prose_lines = [l for l in lines if l.get("line_type", "prose") in ("prose", "mixed")]
+
+    if not prose_lines:
         types = {l.get("line_type", "prose") for l in lines}
-        if types <= {"formula"}:
+        if "formula" in types:
             return False, "формула (математичний шрифт)"
-        if types <= {"code"}:
-            return False, "код (моноширинний шрифт)"
-        total_text = " ".join(l["text"] for l in lines).strip()
-        if _has_math_unicode(total_text):
-            return False, "математичні символи Unicode"
-        if len(total_text) < 20:
-            return False, f"короткий ({len(total_text)} симв.)"
-        return False, "формула/код"
+        return False, "код (моноширинний шрифт)"
 
-    # Mixed block: has at least one prose line → will translate
-    # Report if any lines will be skipped
-    formula_lines = sum(1 for l in lines if _is_formula_line_text(l))
-    if formula_lines > 0:
-        return True, None  # will_translate=True, mixed content handled per-line
-
-    # Pure text heuristics on the block as a whole (fallback)
-    total_text = " ".join(line["text"] for line in lines)
-    stripped = total_text.strip()
-    if not stripped:
-        return False, "порожній блок"
-    if len(stripped) < 20:
-        return False, f"короткий ({len(stripped)} симв.)"
     if lines[0].get("size", 10) < 9.0:
         return False, f"дрібний шрифт ({lines[0]['size']:.1f}pt)"
-    if not re.search(r'[a-zA-Zа-яА-ЯіїєёЁ]{3,}', stripped):
-        return False, "лише формула (немає слова ≥3 літер)"
+
+    total_text = " ".join(l["text"] for l in lines).strip()
+    if not total_text:
+        return False, "порожній блок"
+
     return True, None
 
 
@@ -200,8 +175,12 @@ def extract_blocks(pdf_path: str) -> list[dict]:
     """Extract text and image blocks with coordinates for in-place PDF translation.
 
     Returns list of blocks:
-      Text block:  {page, bbox, type:"text", lines:[{text, size, color, bold, italic, line_type}]}
+      Text block:  {page, bbox, type:"text", lines:[{text, bbox, size, color, bold, italic,
+                    line_type, segments:[{type, text, bbox}]}]}
       Image block: {page, bbox, type:"image", image_bytes: bytes}
+
+    line_type is "prose", "formula", "code", or "mixed" (spans with different types in one line).
+    segments holds per-span groups merged by type for precise per-span redaction.
     """
     doc = fitz.open(pdf_path)
     result = []
@@ -216,6 +195,40 @@ def extract_blocks(pdf_path: str) -> list[dict]:
                     line_text = "".join(s["text"] for s in line["spans"])
                     if not line_text.strip():
                         continue
+
+                    # Build segments by merging consecutive same-type spans
+                    raw_segs = []
+                    for s in line["spans"]:
+                        if not s["text"]:
+                            continue
+                        stype = _font_line_type(s.get("font", ""))
+                        raw_segs.append({
+                            "type": stype,
+                            "text": s["text"],
+                            "bbox": list(s["bbox"]),
+                        })
+
+                    segments: list[dict] = []
+                    for seg in raw_segs:
+                        if segments and segments[-1]["type"] == seg["type"]:
+                            segments[-1]["text"] += seg["text"]
+                            segments[-1]["bbox"][2] = max(
+                                segments[-1]["bbox"][2], seg["bbox"][2]
+                            )
+                            segments[-1]["bbox"][3] = max(
+                                segments[-1]["bbox"][3], seg["bbox"][3]
+                            )
+                        else:
+                            segments.append(dict(seg))
+
+                    seg_types = {s["type"] for s in segments}
+                    if seg_types <= {"formula", "code"}:
+                        line_type = "formula" if "formula" in seg_types else "code"
+                    elif seg_types == {"prose"}:
+                        line_type = "prose"
+                    else:
+                        line_type = "mixed"
+
                     dominant = next(
                         (s for s in line["spans"] if s["text"].strip()),
                         line["spans"][0]
@@ -229,12 +242,14 @@ def extract_blocks(pdf_path: str) -> list[dict]:
                         or "oblique" in font_name.lower()
                     )
                     lines.append({
-                        "text": line_text,
+                        "text": normalize_ligatures(line_text),
+                        "bbox": list(line["bbox"]),
                         "size": dominant["size"],
                         "color": dominant["color"],
                         "bold": is_bold,
                         "italic": is_italic,
-                        "line_type": _font_line_type(font_name),
+                        "line_type": line_type,
+                        "segments": segments,
                     })
                 if lines:
                     result.append({

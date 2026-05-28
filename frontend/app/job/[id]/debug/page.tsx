@@ -206,14 +206,23 @@ export default function DebugPage() {
               </div>
             </div>
 
-            {/* Debug PDF download */}
-            <a
-              href={`/api/jobs/${id}/debug-pdf`}
-              target="_blank"
-              className="inline-block bg-gray-800 hover:bg-gray-900 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
-            >
-              Завантажити debug PDF
-            </a>
+            {/* PDF downloads */}
+            <div className="flex gap-3 flex-wrap">
+              <a
+                href={`/api/jobs/${id}/highlight-pdf`}
+                target="_blank"
+                className="inline-block bg-red-600 hover:bg-red-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
+              >
+                Оригінал з виділенням формул
+              </a>
+              <a
+                href={`/api/jobs/${id}/debug-pdf`}
+                target="_blank"
+                className="inline-block bg-gray-700 hover:bg-gray-800 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
+              >
+                Debug PDF
+              </a>
+            </div>
 
             {/* Filter tabs */}
             <div className="flex gap-2">
