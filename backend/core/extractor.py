@@ -219,6 +219,9 @@ def extract_blocks(pdf_path: str) -> list[dict]:
                         if not s["text"]:
                             continue
                         stype = _font_line_type(s.get("font", ""))
+                        # Small-size spans are subscripts/superscripts → preserve as formula
+                        if stype == "prose" and s.get("size", 10) < 9.0:
+                            stype = "formula"
                         raw_segs.append({
                             "type": stype,
                             "text": s["text"],
