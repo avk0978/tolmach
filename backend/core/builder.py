@@ -278,8 +278,9 @@ def build_pdf_inplace(
     """Replace prose spans in original PDF with translations, leaving formula spans untouched.
 
     For each translatable line:
-      - "prose" lines: redact entire line bbox, rewrite translated text.
-      - "mixed" lines: redact only prose-segment bboxes; formula segments keep original fonts.
+      - "prose" lines: white-fill entire line bbox, rewrite translated text.
+      - "mixed" lines: white-fill and rewrite only prose-segment bboxes; formula segments
+        are never touched — their original rendering (incl. XObjects) is preserved as-is.
     Formula/code lines are skipped entirely — original text and fonts are preserved.
     """
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
@@ -295,32 +296,31 @@ def build_pdf_inplace(
         mat3 = fitz.Matrix(3.0, 3.0)
 
         # LaTeX PDFs store formulas in XObjects. apply_redactions() only removes content
-        # from the main stream — XObjects are re-rendered on top of any redaction fill,
-        # making the formula appear to "survive" the erase.
+        # from the main stream — XObjects are re-rendered on top of any redaction fill.
+        # draw_rect (overlay) renders AFTER all page content including XObjects, so the
+        # white fill truly covers original prose text.
         #
-        # Fix: use draw_rect (overlay) instead of redactions. The overlay is rendered
-        # AFTER all page content including XObjects, so the white fill truly covers
-        # original prose text. Formula pixmaps are then pasted in the same overlay layer
-        # on top of the white fill.
+        # Formula SEGMENTS in mixed lines are intentionally NOT white-filled and NOT
+        # captured as pixmaps. Capturing them at their bbox would include adjacent prose
+        # from other lines due to Y-range overlap (subscripts/superscripts extend above/below
+        # the mixed line's baseline). Leaving them untouched lets the original XObject
+        # rendering remain intact.
         #
-        # Step 1: capture all formula content (lines + mixed segments) as pixmaps
-        #         BEFORE any overlay modifications.
-        formula_captures: list[tuple[fitz.Rect, fitz.Pixmap]] = []
+        # Formula LINES (whole lines classified as formula/code) inside a translatable block
+        # ARE captured — an adjacent prose-line white-fill could partially cover them if
+        # their Y ranges overlap at block boundaries.
+
+        # Step 1: capture formula LINES as pixmaps before any overlay modifications.
+        formula_line_captures: list[tuple[fitz.Rect, fitz.Pixmap]] = []
         for block in blocks:
             if is_formula_block(block["lines"]):
                 continue
             for line in block["lines"]:
                 lt = line.get("line_type", "prose")
-                segs = line.get("segments", [])
-                bbox = line.get("bbox") or block["bbox"]
                 if lt in ("formula", "code"):
+                    bbox = line.get("bbox") or block["bbox"]
                     r = fitz.Rect(bbox)
-                    formula_captures.append((r, page.get_pixmap(matrix=mat3, clip=r)))
-                elif segs and lt == "mixed":
-                    for seg in segs:
-                        if seg["type"] != "prose":
-                            r = fitz.Rect(seg["bbox"])
-                            formula_captures.append((r, page.get_pixmap(matrix=mat3, clip=r)))
+                    formula_line_captures.append((r, page.get_pixmap(matrix=mat3, clip=r)))
 
         # Step 2: white-fill prose areas (overlay covers XObjects), write translated text.
         for block in blocks:
@@ -339,24 +339,25 @@ def build_pdf_inplace(
                 segs = line.get("segments", [])
                 bbox = fitz.Rect(line.get("bbox") or block["bbox"])
 
-                # White-fill the full line (covers both prose and any overlapping formula)
-                page.draw_rect(bbox, color=None, fill=(1, 1, 1))
-
                 if not segs or lt == "prose" or "[F]" not in translated:
+                    # Pure prose line: cover full bbox and write translation.
+                    page.draw_rect(bbox, color=None, fill=(1, 1, 1))
                     _insert_textbox_fit(page, bbox, translated, fontsize, font_path, font_id, color)
                 else:
+                    # Mixed line: cover and rewrite only prose segment bboxes.
+                    # Formula segment areas are deliberately left untouched.
                     prose_segs = [s for s in segs if s["type"] == "prose"]
                     parts = [p.strip() for p in translated.split("[F]") if p.strip()]
                     for i, text in enumerate(parts):
                         if i >= len(prose_segs):
                             break
-                        _insert_textbox_fit(
-                            page, fitz.Rect(prose_segs[i]["bbox"]),
-                            text, fontsize, font_path, font_id, color,
-                        )
+                        seg_rect = fitz.Rect(prose_segs[i]["bbox"])
+                        page.draw_rect(seg_rect, color=None, fill=(1, 1, 1))
+                        _insert_textbox_fit(page, seg_rect, text, fontsize, font_path, font_id, color)
 
-        # Step 3: paste formula pixmaps back into the overlay — on top of white fills.
-        for r, pix in formula_captures:
+        # Step 3: paste formula LINE pixmaps back — restores any formula lines that
+        # were partially covered by adjacent prose-line white-fills.
+        for r, pix in formula_line_captures:
             page.insert_image(r, pixmap=pix)
 
     doc.save(output_path, garbage=4, deflate=True)
