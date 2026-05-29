@@ -293,32 +293,38 @@ def build_pdf_inplace(
     for page_num_1, blocks in page_blocks.items():
         page = doc[page_num_1 - 1]
 
-        # Step 1: capture formula spans in mixed lines, then collect redact annotations.
-        # Mixed-line prose bboxes extend below baseline (descenders) and overlap adjacent
-        # subscript/superscript bboxes. apply_redactions() erases any char whose bbox
-        # intersects the redaction rect — so we must capture formula spans as pixmaps
-        # BEFORE redacting, erase the whole line, then paste them back.
+        # Step 1: capture formula content, then collect redact annotations.
+        # apply_redactions() erases ANY character whose bbox intersects a redact rect —
+        # including adjacent formula lines or subscript segments in the same block.
+        # Strategy:
+        #  • formula/code lines: capture entire line as pixmap (no redact added)
+        #  • mixed lines: capture each non-prose segment as pixmap, redact full line
+        #  • prose lines: redact full line bbox
+        # After apply_redactions + writing translations, paste all captures back.
         formula_captures: list[tuple[fitz.Rect, fitz.Pixmap]] = []
+        mat3 = fitz.Matrix(3.0, 3.0)
         for block in blocks:
             if is_formula_block(block["lines"]):
                 continue
             for line in block["lines"]:
                 lt = line.get("line_type", "prose")
-                if lt in ("formula", "code"):
-                    continue
                 segments = line.get("segments", [])
-                if not segments or lt == "prose":
+                if lt in ("formula", "code"):
+                    # Preserve formula line: capture in case adjacent redacts overlap it
+                    line_rect = fitz.Rect(line.get("bbox") or block["bbox"])
+                    pix = page.get_pixmap(matrix=mat3, clip=line_rect)
+                    formula_captures.append((line_rect, pix))
+                elif not segments or lt == "prose":
                     # Pure prose: redact full line bbox
                     page.add_redact_annot(
                         fitz.Rect(line.get("bbox") or block["bbox"]), fill=(1, 1, 1)
                     )
                 else:
-                    # Mixed: capture formula segments at 3× resolution, then redact full line
-                    mat = fitz.Matrix(3.0, 3.0)
+                    # Mixed: capture non-prose segments, then redact full line
                     for seg in segments:
                         if seg["type"] != "prose":
                             seg_rect = fitz.Rect(seg["bbox"])
-                            pix = page.get_pixmap(matrix=mat, clip=seg_rect)
+                            pix = page.get_pixmap(matrix=mat3, clip=seg_rect)
                             formula_captures.append((seg_rect, pix))
                     page.add_redact_annot(
                         fitz.Rect(line.get("bbox") or block["bbox"]), fill=(1, 1, 1)
