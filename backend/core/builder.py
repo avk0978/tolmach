@@ -252,6 +252,7 @@ def _insert_textbox_fit(
     font_path: str | None,
     font_id: str,
     color: tuple,
+    align: int = fitz.TEXT_ALIGN_LEFT,
 ) -> None:
     """Insert text into bbox, shrinking font up to 8× if it overflows."""
     for _ in range(8):
@@ -259,7 +260,7 @@ def _insert_textbox_fit(
             fontsize=fontsize,
             fontname=font_id,
             color=color,
-            align=fitz.TEXT_ALIGN_LEFT,
+            align=align,
             overlay=True,
         )
         if font_path:
@@ -352,8 +353,18 @@ def build_pdf_inplace(
                         if i >= len(prose_segs):
                             break
                         seg_rect = fitz.Rect(prose_segs[i]["bbox"])
+                        # Right-align when a formula immediately follows this prose segment.
+                        # This keeps translated text flush against the formula boundary,
+                        # preventing gaps caused by font-width differences between the
+                        # original math font and the replacement DejaVu font.
+                        has_formula_right = any(
+                            s["type"] != "prose"
+                            and fitz.Rect(s["bbox"]).x0 >= seg_rect.x1 - 2
+                            for s in segs
+                        )
+                        align = fitz.TEXT_ALIGN_RIGHT if has_formula_right else fitz.TEXT_ALIGN_LEFT
                         page.draw_rect(seg_rect, color=None, fill=(1, 1, 1))
-                        _insert_textbox_fit(page, seg_rect, text, fontsize, font_path, font_id, color)
+                        _insert_textbox_fit(page, seg_rect, text, fontsize, font_path, font_id, color, align)
 
         # Step 3: paste formula LINE pixmaps back — restores any formula lines that
         # were partially covered by adjacent prose-line white-fills.
