@@ -293,7 +293,12 @@ def build_pdf_inplace(
     for page_num_1, blocks in page_blocks.items():
         page = doc[page_num_1 - 1]
 
-        # Step 1: collect redact annotations for prose/mixed lines
+        # Step 1: capture formula spans in mixed lines, then collect redact annotations.
+        # Mixed-line prose bboxes extend below baseline (descenders) and overlap adjacent
+        # subscript/superscript bboxes. apply_redactions() erases any char whose bbox
+        # intersects the redaction rect — so we must capture formula spans as pixmaps
+        # BEFORE redacting, erase the whole line, then paste them back.
+        formula_captures: list[tuple[fitz.Rect, fitz.Pixmap]] = []
         for block in blocks:
             if is_formula_block(block["lines"]):
                 continue
@@ -308,10 +313,16 @@ def build_pdf_inplace(
                         fitz.Rect(line.get("bbox") or block["bbox"]), fill=(1, 1, 1)
                     )
                 else:
-                    # Mixed: redact only prose-segment bboxes
+                    # Mixed: capture formula segments at 3× resolution, then redact full line
+                    mat = fitz.Matrix(3.0, 3.0)
                     for seg in segments:
-                        if seg["type"] == "prose":
-                            page.add_redact_annot(fitz.Rect(seg["bbox"]), fill=(1, 1, 1))
+                        if seg["type"] != "prose":
+                            seg_rect = fitz.Rect(seg["bbox"])
+                            pix = page.get_pixmap(matrix=mat, clip=seg_rect)
+                            formula_captures.append((seg_rect, pix))
+                    page.add_redact_annot(
+                        fitz.Rect(line.get("bbox") or block["bbox"]), fill=(1, 1, 1)
+                    )
 
         page.apply_redactions()
 
@@ -346,6 +357,10 @@ def build_pdf_inplace(
                             page, fitz.Rect(prose_segs[i]["bbox"]),
                             text, fontsize, font_path, font_id, color,
                         )
+
+        # Step 3: paste back captured formula pixmaps
+        for seg_rect, pix in formula_captures:
+            page.insert_image(seg_rect, pixmap=pix)
 
     doc.save(output_path, garbage=4, deflate=True)
     doc.close()
