@@ -292,47 +292,37 @@ def build_pdf_inplace(
 
     for page_num_1, blocks in page_blocks.items():
         page = doc[page_num_1 - 1]
-
-        # Step 1: capture formula content, then collect redact annotations.
-        # apply_redactions() erases ANY character whose bbox intersects a redact rect —
-        # including adjacent formula lines or subscript segments in the same block.
-        # Strategy:
-        #  • formula/code lines: capture entire line as pixmap (no redact added)
-        #  • mixed lines: capture each non-prose segment as pixmap, redact full line
-        #  • prose lines: redact full line bbox
-        # After apply_redactions + writing translations, paste all captures back.
-        formula_captures: list[tuple[fitz.Rect, fitz.Pixmap]] = []
         mat3 = fitz.Matrix(3.0, 3.0)
+
+        # LaTeX PDFs store formulas in XObjects. apply_redactions() only removes content
+        # from the main stream — XObjects are re-rendered on top of any redaction fill,
+        # making the formula appear to "survive" the erase.
+        #
+        # Fix: use draw_rect (overlay) instead of redactions. The overlay is rendered
+        # AFTER all page content including XObjects, so the white fill truly covers
+        # original prose text. Formula pixmaps are then pasted in the same overlay layer
+        # on top of the white fill.
+        #
+        # Step 1: capture all formula content (lines + mixed segments) as pixmaps
+        #         BEFORE any overlay modifications.
+        formula_captures: list[tuple[fitz.Rect, fitz.Pixmap]] = []
         for block in blocks:
             if is_formula_block(block["lines"]):
                 continue
             for line in block["lines"]:
                 lt = line.get("line_type", "prose")
-                segments = line.get("segments", [])
+                segs = line.get("segments", [])
+                bbox = line.get("bbox") or block["bbox"]
                 if lt in ("formula", "code"):
-                    # Preserve formula line: capture in case adjacent redacts overlap it
-                    line_rect = fitz.Rect(line.get("bbox") or block["bbox"])
-                    pix = page.get_pixmap(matrix=mat3, clip=line_rect)
-                    formula_captures.append((line_rect, pix))
-                elif not segments or lt == "prose":
-                    # Pure prose: redact full line bbox
-                    page.add_redact_annot(
-                        fitz.Rect(line.get("bbox") or block["bbox"]), fill=(1, 1, 1)
-                    )
-                else:
-                    # Mixed: capture non-prose segments, then redact full line
-                    for seg in segments:
+                    r = fitz.Rect(bbox)
+                    formula_captures.append((r, page.get_pixmap(matrix=mat3, clip=r)))
+                elif segs and lt == "mixed":
+                    for seg in segs:
                         if seg["type"] != "prose":
-                            seg_rect = fitz.Rect(seg["bbox"])
-                            pix = page.get_pixmap(matrix=mat3, clip=seg_rect)
-                            formula_captures.append((seg_rect, pix))
-                    page.add_redact_annot(
-                        fitz.Rect(line.get("bbox") or block["bbox"]), fill=(1, 1, 1)
-                    )
+                            r = fitz.Rect(seg["bbox"])
+                            formula_captures.append((r, page.get_pixmap(matrix=mat3, clip=r)))
 
-        page.apply_redactions()
-
-        # Step 2: write translated text into the cleared areas
+        # Step 2: white-fill prose areas (overlay covers XObjects), write translated text.
         for block in blocks:
             if is_formula_block(block["lines"]):
                 continue
@@ -346,15 +336,16 @@ def build_pdf_inplace(
                 raw_color = line["color"]
                 color = _int_color_to_rgb(raw_color) if isinstance(raw_color, int) else (0, 0, 0)
                 font_path, font_id = _pick_font(line.get("bold", False), line.get("italic", False))
-                segments = line.get("segments", [])
+                segs = line.get("segments", [])
+                bbox = fitz.Rect(line.get("bbox") or block["bbox"])
 
-                if not segments or lt == "prose" or "[F]" not in translated:
-                    # Pure prose line: write full translated text to line bbox
-                    bbox = fitz.Rect(line.get("bbox") or block["bbox"])
+                # White-fill the full line (covers both prose and any overlapping formula)
+                page.draw_rect(bbox, color=None, fill=(1, 1, 1))
+
+                if not segs or lt == "prose" or "[F]" not in translated:
                     _insert_textbox_fit(page, bbox, translated, fontsize, font_path, font_id, color)
                 else:
-                    # Mixed line: split by [F] placeholders, write each prose part to its segment bbox
-                    prose_segs = [s for s in segments if s["type"] == "prose"]
+                    prose_segs = [s for s in segs if s["type"] == "prose"]
                     parts = [p.strip() for p in translated.split("[F]") if p.strip()]
                     for i, text in enumerate(parts):
                         if i >= len(prose_segs):
@@ -364,9 +355,9 @@ def build_pdf_inplace(
                             text, fontsize, font_path, font_id, color,
                         )
 
-        # Step 3: paste back captured formula pixmaps
-        for seg_rect, pix in formula_captures:
-            page.insert_image(seg_rect, pixmap=pix)
+        # Step 3: paste formula pixmaps back into the overlay — on top of white fills.
+        for r, pix in formula_captures:
+            page.insert_image(r, pixmap=pix)
 
     doc.save(output_path, garbage=4, deflate=True)
     doc.close()
