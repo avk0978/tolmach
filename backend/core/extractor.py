@@ -222,13 +222,6 @@ def extract_blocks(pdf_path: str) -> list[dict]:
                         # Small-size spans are subscripts/superscripts → preserve as formula
                         if stype == "prose" and s.get("size", 10) < 9.0:
                             stype = "formula"
-                        # Single non-alphanumeric chars (backticks, primes, symbols) in a
-                        # prose-classified font are math glyphs whose font wasn't detected.
-                        # Leave them untouched so the original glyph renders correctly.
-                        if stype == "prose" and s.get("size", 10) >= 9.0:
-                            ch = s["text"].strip()
-                            if len(ch) == 1 and not (ch.isalpha() or ch.isdigit()):
-                                stype = "formula"
                         raw_segs.append({
                             "type": stype,
                             "text": s["text"],
