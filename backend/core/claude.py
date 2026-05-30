@@ -232,12 +232,14 @@ def translate_blocks(
     source_lang: str,
     target_lang: str,
     quality: str = "haiku",
+    skip_block_indices: list[int] | None = None,
 ) -> list[dict]:
     """Translate text blocks for in-place PDF replacement.
 
     Only prose lines (line_type == 'prose') are sent to Claude.
     Formula and code lines are preserved verbatim.
     Blocks with no prose lines are returned unchanged.
+    Blocks listed in skip_block_indices (1-indexed) are returned unchanged.
     """
     from core.extractor import is_formula_block
 
@@ -258,10 +260,12 @@ def translate_blocks(
         + "5. Return ONLY a valid JSON array — no markdown, no explanation text.\n\n"
     )
 
+    skip_set = {i - 1 for i in (skip_block_indices or [])}
+
     # Collect blocks that have at least one prose line
     text_indices = [
         i for i, b in enumerate(blocks)
-        if b["type"] == "text" and not is_formula_block(b["lines"])
+        if b["type"] == "text" and not is_formula_block(b["lines"]) and i not in skip_set
     ]
 
     # For each such block, precompute prose line pairs
