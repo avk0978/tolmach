@@ -272,13 +272,13 @@ def build_pdf_inplace(
     translated_blocks: list[dict],
     output_path: str,
 ) -> str:
-    """Block-level reflow: each prose block is rendered as one textbox.
+    """Block-level reflow with per-line Y tracking for mixed blocks.
 
-    Translated text wraps naturally within the block width.  If the translation
-    overflows the page, a new blank page is inserted after the original and
-    remaining blocks are placed there.  Formula lines and formula segments are
-    captured as pixmaps before any modification and restored at their shifted
-    positions.
+    Pure prose blocks: combined into one insert_textbox (natural wrap).
+    Formula blocks: captured as pixmap, restored at shifted position.
+    Mixed blocks (prose + formula lines): per-line rendering so formula lines
+      stay aligned with their translated prose neighbours.
+    Page overflow: blank pages inserted when content exceeds page height.
     """
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     doc = fitz.open(original_pdf_path)
@@ -288,8 +288,6 @@ def build_pdf_inplace(
         if block["type"] == "text":
             page_blocks.setdefault(block["page"], []).append(block)
 
-    # Process pages in ascending order; track how many extra pages were
-    # inserted before the current one so we can find its adjusted index.
     extra_before = 0
 
     for page_num_1, blocks in sorted(page_blocks.items()):
@@ -300,36 +298,50 @@ def build_pdf_inplace(
         PAGE_W = page.rect.width
 
         blocks_sorted = sorted(blocks, key=lambda b: b["bbox"][1])
-
-        # Top margin: y of first content block on this page.
         TOP_MARGIN = blocks_sorted[0]["bbox"][1] if blocks_sorted else 36.0
 
-        # ── Phase 1: capture formula content before any page modification ──────
-        formula_captures: list[tuple[fitz.Rect, fitz.Pixmap, dict]] = []
+        # ── Phase 1: capture formula content ─────────────────────────────────
+        # Structured entries so Phase 5 can use per-line Y when available.
+        # cap_type: "block" | "line" | "seg"
+        # For "seg": use the FULL segment bbox (no Y-clip to line range) so
+        #   superscripts/subscripts are captured completely.
+        formula_captures: list[dict] = []
 
         for block in blocks_sorted:
             if is_formula_block(block["lines"]):
                 r = fitz.Rect(block["bbox"])
-                formula_captures.append((r, page.get_pixmap(matrix=mat3, clip=r), block))
+                formula_captures.append({
+                    "cap_type": "block", "block": block,
+                    "line_idx": None, "orig_r": r,
+                    "pix": page.get_pixmap(matrix=mat3, clip=r),
+                })
             else:
-                for line in block["lines"]:
+                for li, line in enumerate(block["lines"]):
                     lt = line.get("line_type", "prose")
                     line_r = fitz.Rect(line.get("bbox") or block["bbox"])
                     if lt in ("formula", "code"):
-                        formula_captures.append((line_r, page.get_pixmap(matrix=mat3, clip=line_r), block))
+                        formula_captures.append({
+                            "cap_type": "line", "block": block,
+                            "line_idx": li, "orig_r": line_r,
+                            "pix": page.get_pixmap(matrix=mat3, clip=line_r),
+                        })
                     else:
                         for seg in line.get("segments", []):
                             if seg["type"] != "prose":
                                 seg_r = fitz.Rect(seg["bbox"])
-                                clipped = fitz.Rect(seg_r.x0, line_r.y0, seg_r.x1, line_r.y1)
-                                if not clipped.is_empty:
-                                    formula_captures.append((clipped, page.get_pixmap(matrix=mat3, clip=clipped), block))
+                                if not seg_r.is_empty:
+                                    formula_captures.append({
+                                        "cap_type": "seg", "block": block,
+                                        "line_idx": li, "orig_r": seg_r,
+                                        "pix": page.get_pixmap(matrix=mat3, clip=seg_r),
+                                    })
 
-        # ── Phase 2: calculate new positions, wrapping to new pages ──────────
-        # block_layout[id(block)] = {actual_y0, actual_height, page_offset, prose_data}
+        # ── Phase 2: compute layout ────────────────────────────────────────
+        # For blocks with formula lines: per-line Y map.
+        # line_y_map[li] = (target_y0, target_height, page_offset_of_this_line)
         block_layout: dict[int, dict] = {}
-        page_offset = 0   # 0 = original page; 1, 2, … = inserted overflow pages
-        next_y = 0.0      # next available Y on the current overflow page
+        page_offset = 0
+        next_y = 0.0
 
         for block in blocks_sorted:
             bid = id(block)
@@ -337,39 +349,91 @@ def build_pdf_inplace(
             orig_height = by1 - by0
             block_width = bx1 - bx0
 
-            # On the original page honour the original Y order; on overflow pages
-            # just stack blocks top-to-bottom from the top margin.
             if page_offset == 0:
                 actual_y0 = max(by0, next_y)
             else:
                 actual_y0 = max(next_y, TOP_MARGIN)
 
+            if actual_y0 >= PAGE_H:
+                page_offset += 1
+                actual_y0 = TOP_MARGIN
+                next_y = TOP_MARGIN
+
             if is_formula_block(block["lines"]):
-                actual_height = orig_height
-                prose_data = None
+                block_layout[bid] = {
+                    "actual_y0": actual_y0, "actual_height": orig_height,
+                    "page_offset": page_offset, "prose_data": None,
+                    "has_formula_lines": False, "line_y_map": None,
+                }
+                next_y = actual_y0 + orig_height
+                continue
+
+            has_formula_lines = any(
+                l.get("line_type", "prose") in ("formula", "code")
+                for l in block["lines"]
+            )
+
+            if has_formula_lines:
+                # Per-line rendering: each line gets its own Y position.
+                line_y_map: dict[int, tuple[float, float, int]] = {}
+                cur_off = page_offset
+                line_y = actual_y0
+
+                for li, line in enumerate(block["lines"]):
+                    if line_y >= PAGE_H:
+                        cur_off += 1
+                        line_y = TOP_MARGIN
+
+                    lt = line.get("line_type", "prose")
+                    lr = fitz.Rect(line.get("bbox") or block["bbox"])
+                    orig_lh = lr.height if lr.height > 1 else line.get("size", 12) * 1.2
+
+                    if lt in ("formula", "code"):
+                        line_y_map[li] = (line_y, orig_lh, cur_off)
+                        line_y += orig_lh
+                    else:
+                        raw = line.get("text", "")
+                        prose_text = " ".join(p.strip() for p in raw.split("[F]") if p.strip())
+                        fontsize = line.get("size", 12.0)
+                        fp, fi = _pick_font(line.get("bold", False), line.get("italic", False))
+                        lhr = max(orig_lh / fontsize, 1.0) if fontsize > 0 else 1.2
+                        if prose_text.strip():
+                            measured = _measure_textbox_height(prose_text, fontsize, fp, fi, lhr, block_width)
+                            actual_lh = max(orig_lh, measured)
+                        else:
+                            actual_lh = orig_lh
+                        line_y_map[li] = (line_y, actual_lh, cur_off)
+                        line_y += actual_lh
+
+                page_offset = max(page_offset, cur_off)
+                block_layout[bid] = {
+                    "actual_y0": actual_y0,
+                    "actual_height": line_y - actual_y0,
+                    "page_offset": cur_off,
+                    "prose_data": None,
+                    "has_formula_lines": True,
+                    "line_y_map": line_y_map,
+                }
+                next_y = line_y
+
             else:
+                # Pure prose block: combine all lines into one textbox.
                 prose_lines = [l for l in block["lines"]
                                if l.get("line_type", "prose") not in ("formula", "code")]
-                if not prose_lines:
-                    actual_height = orig_height
-                    prose_data = None
-                else:
-                    text_parts: list[str] = []
-                    for line in prose_lines:
-                        raw = line.get("text", "")
-                        pt = " ".join(p.strip() for p in raw.split("[F]") if p.strip())
-                        if pt:
-                            text_parts.append(pt)
-                    combined = "\n".join(text_parts)
+                text_parts: list[str] = []
+                for line in prose_lines:
+                    raw = line.get("text", "")
+                    pt = " ".join(p.strip() for p in raw.split("[F]") if p.strip())
+                    if pt:
+                        text_parts.append(pt)
+                combined = "\n".join(text_parts)
 
+                if prose_lines:
                     first = prose_lines[0]
-                    fontsize: float = first["size"]
-                    bold: bool = first.get("bold", False)
-                    italic: bool = first.get("italic", False)
+                    fontsize = first["size"]
                     raw_color = first["color"]
                     color = _int_color_to_rgb(raw_color) if isinstance(raw_color, int) else (0, 0, 0)
-                    font_path, font_id = _pick_font(bold, italic)
-
+                    font_path, font_id = _pick_font(first.get("bold", False), first.get("italic", False))
                     lrects = [fitz.Rect(l.get("bbox") or block["bbox"]) for l in prose_lines]
                     if len(lrects) > 1:
                         gaps = [lrects[i + 1].y0 - lrects[i].y0
@@ -379,59 +443,44 @@ def build_pdf_inplace(
                     else:
                         lh_pts = max(lrects[0].height, fontsize * 1.2)
                     lhr = max(lh_pts / fontsize, 1.0) if fontsize > 0 else 1.2
-
-                    needed = (
-                        _measure_textbox_height(combined, fontsize, font_path, font_id, lhr, block_width)
-                        if combined.strip() else orig_height
-                    )
+                    needed = (_measure_textbox_height(combined, fontsize, font_path, font_id, lhr, block_width)
+                              if combined.strip() else orig_height)
                     actual_height = max(orig_height, needed)
-                    prose_data = {
-                        "text": combined,
-                        "fontsize": fontsize,
-                        "font_path": font_path,
-                        "font_id": font_id,
-                        "color": color,
-                        "lineheight": lhr,
+                    prose_data: dict | None = {
+                        "text": combined, "fontsize": fontsize,
+                        "font_path": font_path, "font_id": font_id,
+                        "color": color, "lineheight": lhr,
                     }
+                else:
+                    actual_height = orig_height
+                    prose_data = None
 
-            # Overflow: if the block would start past the page bottom, move it
-            # to the next page.  Blocks that straddle the boundary stay on the
-            # current page (PyMuPDF clips at the page edge).
-            if actual_y0 >= PAGE_H:
-                page_offset += 1
-                actual_y0 = TOP_MARGIN
-                next_y = TOP_MARGIN
+                block_layout[bid] = {
+                    "actual_y0": actual_y0, "actual_height": actual_height,
+                    "page_offset": page_offset, "prose_data": prose_data,
+                    "has_formula_lines": False, "line_y_map": None,
+                }
+                next_y = actual_y0 + actual_height
 
-            block_layout[bid] = {
-                "actual_y0": actual_y0,
-                "actual_height": actual_height,
-                "page_offset": page_offset,
-                "prose_data": prose_data,
-            }
-            next_y = actual_y0 + actual_height
-
-        # ── Insert blank overflow pages right after the original page ─────────
+        # ── Insert blank overflow pages ─────────────────────────────────────
         n_extra = max((v["page_offset"] for v in block_layout.values()), default=0)
         for k in range(n_extra):
             doc.insert_page(orig_idx + k + 1, width=PAGE_W, height=PAGE_H)
         extra_before += n_extra
 
-        # Re-fetch original page (its index is unchanged; we inserted after it).
         page = doc[orig_idx]
 
-        # ── Phase 3: white-fill block areas ──────────────────────────────────
-        # For blocks staying on the original page: fill original + expansion area.
-        # For blocks moved to an overflow page: fill only the original position
-        # (the overflow page is blank — nothing to erase there).
+        # ── Phase 3: white-fill original block areas on the original page ────
         for block in blocks_sorted:
+            bx0, by0, bx1, by1 = block["bbox"]
             info = block_layout.get(id(block))
             if info is None:
                 continue
-            bx0, by0, bx1, by1 = block["bbox"]
-            if info["page_offset"] == 0:
-                new_y0 = info["actual_y0"]
-                new_y1 = new_y0 + info["actual_height"]
-                fill = fitz.Rect(bx0, min(by0, new_y0), bx1, max(by1, new_y1))
+            # Always erase the original bbox.  If block expanded and stays on
+            # this page, also erase the expansion area.
+            if info["actual_y0"] < PAGE_H:
+                new_y1 = min(info["actual_y0"] + info["actual_height"], PAGE_H)
+                fill = fitz.Rect(bx0, min(by0, info["actual_y0"]), bx1, max(by1, new_y1))
             else:
                 fill = fitz.Rect(bx0, by0, bx1, by1)
             page.draw_rect(fill, color=None, fill=(1, 1, 1))
@@ -439,32 +488,87 @@ def build_pdf_inplace(
         # ── Phase 4: render translated prose ─────────────────────────────────
         for block in blocks_sorted:
             info = block_layout.get(id(block))
-            if info is None or info["prose_data"] is None:
+            if info is None:
                 continue
-            pd = info["prose_data"]
             bx0, _, bx1, _ = block["bbox"]
-            render_page = doc[orig_idx + info["page_offset"]]
-            new_bbox = fitz.Rect(bx0, info["actual_y0"], bx1, info["actual_y0"] + info["actual_height"])
-            kw = dict(
-                fontsize=pd["fontsize"],
-                fontname=pd["font_id"],
-                color=pd["color"],
-                lineheight=pd["lineheight"],
-                align=fitz.TEXT_ALIGN_LEFT,
-                overlay=True,
-            )
-            if pd["font_path"]:
-                kw["fontfile"] = pd["font_path"]
-            render_page.insert_textbox(new_bbox, pd["text"], **kw)
 
-        # ── Phase 5: restore formula captures at shifted positions ────────────
-        for orig_r, pix, block in formula_captures:
+            if info["has_formula_lines"]:
+                # Per-line rendering
+                lym = info["line_y_map"]
+                for li, line in enumerate(block["lines"]):
+                    if line.get("line_type", "prose") in ("formula", "code"):
+                        continue
+                    entry = lym.get(li) if lym else None
+                    if entry is None:
+                        continue
+                    target_y0, target_height, line_off = entry
+                    raw = line.get("text", "")
+                    prose_text = " ".join(p.strip() for p in raw.split("[F]") if p.strip())
+                    if not prose_text.strip():
+                        continue
+                    fontsize = line.get("size", 12.0)
+                    raw_color = line.get("color", 0)
+                    color = _int_color_to_rgb(raw_color) if isinstance(raw_color, int) else (0, 0, 0)
+                    fp, fi = _pick_font(line.get("bold", False), line.get("italic", False))
+                    lr = fitz.Rect(line.get("bbox") or block["bbox"])
+                    orig_lh = lr.height if lr.height > 1 else fontsize * 1.2
+                    lhr = max(orig_lh / fontsize, 1.0) if fontsize > 0 else 1.2
+                    kw = dict(fontsize=fontsize, fontname=fi, color=color,
+                              lineheight=lhr, align=fitz.TEXT_ALIGN_LEFT, overlay=True)
+                    if fp:
+                        kw["fontfile"] = fp
+                    render_page = doc[orig_idx + line_off]
+                    render_page.insert_textbox(
+                        fitz.Rect(bx0, target_y0, bx1, target_y0 + target_height),
+                        prose_text, **kw,
+                    )
+
+            elif info["prose_data"] is not None:
+                pd = info["prose_data"]
+                render_page = doc[orig_idx + info["page_offset"]]
+                new_bbox = fitz.Rect(bx0, info["actual_y0"], bx1, info["actual_y0"] + info["actual_height"])
+                kw = dict(fontsize=pd["fontsize"], fontname=pd["font_id"], color=pd["color"],
+                          lineheight=pd["lineheight"], align=fitz.TEXT_ALIGN_LEFT, overlay=True)
+                if pd["font_path"]:
+                    kw["fontfile"] = pd["font_path"]
+                render_page.insert_textbox(new_bbox, pd["text"], **kw)
+
+        # ── Phase 5: restore formula captures ────────────────────────────────
+        for cap in formula_captures:
+            block = cap["block"]
             info = block_layout.get(id(block))
+            orig_r: fitz.Rect = cap["orig_r"]
+            pix = cap["pix"]
+
             if info is None:
                 page.insert_image(orig_r, pixmap=pix)
                 continue
-            y_delta = info["actual_y0"] - block["bbox"][1]
-            render_page = doc[orig_idx + info["page_offset"]]
+
+            cap_type: str = cap["cap_type"]
+
+            if cap_type == "block":
+                y_delta = info["actual_y0"] - block["bbox"][1]
+                render_page = doc[orig_idx + info["page_offset"]]
+
+            elif cap_type in ("line", "seg") and info.get("has_formula_lines"):
+                li = cap["line_idx"]
+                lym = info.get("line_y_map")
+                entry = lym.get(li) if lym else None
+                if entry is None:
+                    y_delta = info["actual_y0"] - block["bbox"][1]
+                    render_page = doc[orig_idx + info.get("page_offset", 0)]
+                else:
+                    target_y0, _, line_off = entry
+                    # y_delta: shift from original line y0 to new line y0
+                    orig_line_y0 = fitz.Rect(block["lines"][li].get("bbox") or block["bbox"]).y0
+                    y_delta = target_y0 - orig_line_y0
+                    render_page = doc[orig_idx + line_off]
+
+            else:
+                # Pure prose block (formula segments): block-level shift
+                y_delta = info["actual_y0"] - block["bbox"][1]
+                render_page = doc[orig_idx + info.get("page_offset", 0)]
+
             shifted = fitz.Rect(orig_r.x0, orig_r.y0 + y_delta, orig_r.x1, orig_r.y1 + y_delta)
             render_page.insert_image(shifted, pixmap=pix)
 
