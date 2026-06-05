@@ -244,31 +244,24 @@ def _int_color_to_rgb(color: int) -> tuple[float, float, float]:
     return (r, g, b)
 
 
-def _insert_textbox_fit(
-    page,
-    bbox: fitz.Rect,
+def _measure_textbox_height(
     text: str,
     fontsize: float,
     font_path: str | None,
     font_id: str,
-    color: tuple,
-    align: int = fitz.TEXT_ALIGN_LEFT,
-) -> None:
-    """Insert text into bbox, shrinking font up to 8× if it overflows."""
-    for _ in range(8):
-        kwargs = dict(
-            fontsize=fontsize,
-            fontname=font_id,
-            color=color,
-            align=align,
-            overlay=True,
-        )
-        if font_path:
-            kwargs["fontfile"] = font_path
-        rc = page.insert_textbox(bbox, text, **kwargs)
-        if rc >= 0:
-            break
-        fontsize = round(fontsize * 0.85, 2)
+    lineheight: float,
+    width: float,
+) -> float:
+    """Return height in points needed to render text in a box of given width."""
+    TALL = 10000.0
+    tmp = fitz.open()
+    pg = tmp.new_page(width=width, height=TALL)
+    kw: dict = {"fontsize": fontsize, "fontname": font_id, "lineheight": lineheight}
+    if font_path:
+        kw["fontfile"] = font_path
+    rc = pg.insert_textbox(fitz.Rect(0, 0, width, TALL), text, **kw)
+    tmp.close()
+    return TALL - max(rc, 0.0)
 
 
 def build_pdf_inplace(
@@ -276,13 +269,13 @@ def build_pdf_inplace(
     translated_blocks: list[dict],
     output_path: str,
 ) -> str:
-    """Replace prose spans in original PDF with translations, leaving formula spans untouched.
+    """Block-level reflow: each prose block is rendered as one textbox.
 
-    For each translatable line:
-      - "prose" lines: white-fill entire line bbox, rewrite translated text.
-      - "mixed" lines: white-fill and rewrite only prose-segment bboxes; formula segments
-        are never touched — their original rendering (incl. XObjects) is preserved as-is.
-    Formula/code lines are skipped entirely — original text and fonts are preserved.
+    Translated text wraps naturally within the block width.  If the translation
+    is taller than the original block, the block expands downward and subsequent
+    blocks shift to start after it.  Formula lines and formula segments are
+    captured as pixmaps before any modification and restored at their shifted
+    positions.
     """
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     doc = fitz.open(original_pdf_path)
@@ -296,80 +289,138 @@ def build_pdf_inplace(
         page = doc[page_num_1 - 1]
         mat3 = fitz.Matrix(3.0, 3.0)
 
-        # LaTeX PDFs store formulas in XObjects. apply_redactions() only removes content
-        # from the main stream — XObjects are re-rendered on top of any redaction fill.
-        # draw_rect (overlay) renders AFTER all page content including XObjects, so the
-        # white fill truly covers original prose text.
+        # Sort top-to-bottom so the reflow accumulator is applied in reading order.
+        blocks_sorted = sorted(blocks, key=lambda b: b["bbox"][1])
+
+        # ── Phase 1: capture formula content before any page modification ──────
+        # Entry: (orig_rect, pixmap, block)  — block is needed for y_delta lookup.
         #
-        # Formula SEGMENTS in mixed lines are intentionally NOT white-filled and NOT
-        # captured as pixmaps. Capturing them at their bbox would include adjacent prose
-        # from other lines due to Y-range overlap (subscripts/superscripts extend above/below
-        # the mixed line's baseline). Leaving them untouched lets the original XObject
-        # rendering remain intact.
-        #
-        # Formula LINES (whole lines classified as formula/code) inside a translatable block
-        # ARE captured — an adjacent prose-line white-fill could partially cover them if
-        # their Y ranges overlap at block boundaries.
+        # Formula segments in mixed lines are clipped to their line's Y range so
+        # the captured pixmap doesn't bleed adjacent-line prose into the overlay.
+        formula_captures: list[tuple[fitz.Rect, fitz.Pixmap, dict]] = []
 
-        # Step 1: capture formula LINES as pixmaps before any overlay modifications.
-        formula_line_captures: list[tuple[fitz.Rect, fitz.Pixmap]] = []
-        for block in blocks:
+        for block in blocks_sorted:
             if is_formula_block(block["lines"]):
-                continue
-            for line in block["lines"]:
-                lt = line.get("line_type", "prose")
-                if lt in ("formula", "code"):
-                    bbox = line.get("bbox") or block["bbox"]
-                    r = fitz.Rect(bbox)
-                    formula_line_captures.append((r, page.get_pixmap(matrix=mat3, clip=r)))
+                r = fitz.Rect(block["bbox"])
+                formula_captures.append((r, page.get_pixmap(matrix=mat3, clip=r), block))
+            else:
+                for line in block["lines"]:
+                    lt = line.get("line_type", "prose")
+                    line_r = fitz.Rect(line.get("bbox") or block["bbox"])
+                    if lt in ("formula", "code"):
+                        formula_captures.append((line_r, page.get_pixmap(matrix=mat3, clip=line_r), block))
+                    else:
+                        for seg in line.get("segments", []):
+                            if seg["type"] != "prose":
+                                seg_r = fitz.Rect(seg["bbox"])
+                                clipped = fitz.Rect(seg_r.x0, line_r.y0, seg_r.x1, line_r.y1)
+                                if not clipped.is_empty:
+                                    formula_captures.append((clipped, page.get_pixmap(matrix=mat3, clip=clipped), block))
 
-        # Step 2: white-fill prose areas (overlay covers XObjects), write translated text.
-        for block in blocks:
+        # ── Phase 2: calculate new position and needed height for each block ───
+        # block_layout[id(block)] = {"actual_y0", "actual_height", "prose_data"|None}
+        block_layout: dict[int, dict] = {}
+        next_y = 0.0
+
+        for block in blocks_sorted:
+            bid = id(block)
+            bx0, by0, bx1, by1 = block["bbox"]
+            orig_height = by1 - by0
+            block_width = bx1 - bx0
+            actual_y0 = max(by0, next_y)
+
             if is_formula_block(block["lines"]):
+                block_layout[bid] = {"actual_y0": actual_y0, "actual_height": orig_height, "prose_data": None}
+                next_y = actual_y0 + orig_height
                 continue
-            for line in block["lines"]:
-                lt = line.get("line_type", "prose")
-                if lt in ("formula", "code"):
-                    continue
 
-                translated = line["text"]
-                fontsize = line["size"]
-                raw_color = line["color"]
-                color = _int_color_to_rgb(raw_color) if isinstance(raw_color, int) else (0, 0, 0)
-                font_path, font_id = _pick_font(line.get("bold", False), line.get("italic", False))
-                segs = line.get("segments", [])
-                bbox = fitz.Rect(line.get("bbox") or block["bbox"])
+            prose_lines = [l for l in block["lines"] if l.get("line_type", "prose") not in ("formula", "code")]
+            if not prose_lines:
+                block_layout[bid] = {"actual_y0": actual_y0, "actual_height": orig_height, "prose_data": None}
+                next_y = actual_y0 + orig_height
+                continue
 
-                if not segs or lt == "prose" or "[F]" not in translated:
-                    # Pure prose line: cover full bbox and write translation.
-                    page.draw_rect(bbox, color=None, fill=(1, 1, 1))
-                    _insert_textbox_fit(page, bbox, translated, fontsize, font_path, font_id, color)
-                else:
-                    # Mixed line: cover and rewrite only prose segment bboxes.
-                    # Formula segment areas are deliberately left untouched.
-                    prose_segs = [s for s in segs if s["type"] == "prose"]
-                    parts = [p.strip() for p in translated.split("[F]") if p.strip()]
-                    for i, text in enumerate(parts):
-                        if i >= len(prose_segs):
-                            break
-                        seg_rect = fitz.Rect(prose_segs[i]["bbox"])
-                        # Right-align when a formula immediately follows this prose segment.
-                        # This keeps translated text flush against the formula boundary,
-                        # preventing gaps caused by font-width differences between the
-                        # original math font and the replacement DejaVu font.
-                        has_formula_right = any(
-                            s["type"] != "prose"
-                            and fitz.Rect(s["bbox"]).x0 >= seg_rect.x1 - 2
-                            for s in segs
-                        )
-                        align = fitz.TEXT_ALIGN_RIGHT if has_formula_right else fitz.TEXT_ALIGN_LEFT
-                        page.draw_rect(seg_rect, color=None, fill=(1, 1, 1))
-                        _insert_textbox_fit(page, seg_rect, text, fontsize, font_path, font_id, color, align)
+            # Build combined translated text; strip [F] markers from mixed lines.
+            text_parts: list[str] = []
+            for line in prose_lines:
+                raw = line.get("text", "")
+                prose_text = " ".join(p.strip() for p in raw.split("[F]") if p.strip())
+                if prose_text:
+                    text_parts.append(prose_text)
+            combined = "\n".join(text_parts)
 
-        # Step 3: paste formula LINE pixmaps back — restores any formula lines that
-        # were partially covered by adjacent prose-line white-fills.
-        for r, pix in formula_line_captures:
-            page.insert_image(r, pixmap=pix)
+            first = prose_lines[0]
+            fontsize: float = first["size"]
+            bold: bool = first.get("bold", False)
+            italic: bool = first.get("italic", False)
+            raw_color = first["color"]
+            color = _int_color_to_rgb(raw_color) if isinstance(raw_color, int) else (0, 0, 0)
+            font_path, font_id = _pick_font(bold, italic)
+
+            # Line height from original inter-line Y spacing.
+            lrects = [fitz.Rect(l.get("bbox") or block["bbox"]) for l in prose_lines]
+            if len(lrects) > 1:
+                gaps = [lrects[i + 1].y0 - lrects[i].y0
+                        for i in range(len(lrects) - 1)
+                        if lrects[i + 1].y0 > lrects[i].y0]
+                lineheight = sum(gaps) / len(gaps) if gaps else fontsize * 1.2
+            else:
+                lineheight = max(lrects[0].height, fontsize * 1.2)
+
+            needed = _measure_textbox_height(combined, fontsize, font_path, font_id, lineheight, block_width) if combined.strip() else orig_height
+            actual_height = max(orig_height, needed)
+
+            block_layout[bid] = {
+                "actual_y0": actual_y0,
+                "actual_height": actual_height,
+                "prose_data": {
+                    "text": combined,
+                    "fontsize": fontsize,
+                    "font_path": font_path,
+                    "font_id": font_id,
+                    "color": color,
+                    "lineheight": lineheight,
+                },
+            }
+            next_y = actual_y0 + actual_height
+
+        # ── Phase 3: white-fill the union of original and new block areas ──────
+        for block in blocks_sorted:
+            info = block_layout.get(id(block))
+            if info is None:
+                continue
+            bx0, by0, bx1, by1 = block["bbox"]
+            new_y0 = info["actual_y0"]
+            new_y1 = new_y0 + info["actual_height"]
+            fill = fitz.Rect(bx0, min(by0, new_y0), bx1, max(by1, new_y1))
+            page.draw_rect(fill, color=None, fill=(1, 1, 1))
+
+        # ── Phase 4: render translated prose ─────────────────────────────────
+        for block in blocks_sorted:
+            info = block_layout.get(id(block))
+            if info is None or info["prose_data"] is None:
+                continue
+            pd = info["prose_data"]
+            bx0, _, bx1, _ = block["bbox"]
+            new_bbox = fitz.Rect(bx0, info["actual_y0"], bx1, info["actual_y0"] + info["actual_height"])
+            kw = dict(
+                fontsize=pd["fontsize"],
+                fontname=pd["font_id"],
+                color=pd["color"],
+                lineheight=pd["lineheight"],
+                align=fitz.TEXT_ALIGN_LEFT,
+                overlay=True,
+            )
+            if pd["font_path"]:
+                kw["fontfile"] = pd["font_path"]
+            page.insert_textbox(new_bbox, pd["text"], **kw)
+
+        # ── Phase 5: restore formula captures at shifted positions ────────────
+        for orig_r, pix, block in formula_captures:
+            info = block_layout.get(id(block))
+            y_delta = (info["actual_y0"] - block["bbox"][1]) if info else 0.0
+            shifted = fitz.Rect(orig_r.x0, orig_r.y0 + y_delta, orig_r.x1, orig_r.y1 + y_delta)
+            page.insert_image(shifted, pixmap=pix)
 
     doc.save(output_path, garbage=4, deflate=True)
     doc.close()
