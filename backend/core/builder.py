@@ -249,14 +249,17 @@ def _measure_textbox_height(
     fontsize: float,
     font_path: str | None,
     font_id: str,
-    lineheight: float,
+    lineheight_ratio: float,
     width: float,
 ) -> float:
-    """Return height in points needed to render text in a box of given width."""
+    """Return height in points needed to render text in a box of given width.
+
+    lineheight_ratio is the PyMuPDF lineheight multiplier (e.g. 1.2), NOT absolute points.
+    """
     TALL = 10000.0
     tmp = fitz.open()
     pg = tmp.new_page(width=width, height=TALL)
-    kw: dict = {"fontsize": fontsize, "fontname": font_id, "lineheight": lineheight}
+    kw: dict = {"fontsize": fontsize, "fontname": font_id, "lineheight": lineheight_ratio}
     if font_path:
         kw["fontfile"] = font_path
     rc = pg.insert_textbox(fitz.Rect(0, 0, width, TALL), text, **kw)
@@ -272,8 +275,8 @@ def build_pdf_inplace(
     """Block-level reflow: each prose block is rendered as one textbox.
 
     Translated text wraps naturally within the block width.  If the translation
-    is taller than the original block, the block expands downward and subsequent
-    blocks shift to start after it.  Formula lines and formula segments are
+    overflows the page, a new blank page is inserted after the original and
+    remaining blocks are placed there.  Formula lines and formula segments are
     captured as pixmaps before any modification and restored at their shifted
     positions.
     """
@@ -285,18 +288,23 @@ def build_pdf_inplace(
         if block["type"] == "text":
             page_blocks.setdefault(block["page"], []).append(block)
 
-    for page_num_1, blocks in page_blocks.items():
-        page = doc[page_num_1 - 1]
-        mat3 = fitz.Matrix(3.0, 3.0)
+    # Process pages in ascending order; track how many extra pages were
+    # inserted before the current one so we can find its adjusted index.
+    extra_before = 0
 
-        # Sort top-to-bottom so the reflow accumulator is applied in reading order.
+    for page_num_1, blocks in sorted(page_blocks.items()):
+        orig_idx = (page_num_1 - 1) + extra_before
+        page = doc[orig_idx]
+        mat3 = fitz.Matrix(3.0, 3.0)
+        PAGE_H = page.rect.height
+        PAGE_W = page.rect.width
+
         blocks_sorted = sorted(blocks, key=lambda b: b["bbox"][1])
 
+        # Top margin: y of first content block on this page.
+        TOP_MARGIN = blocks_sorted[0]["bbox"][1] if blocks_sorted else 36.0
+
         # ── Phase 1: capture formula content before any page modification ──────
-        # Entry: (orig_rect, pixmap, block)  — block is needed for y_delta lookup.
-        #
-        # Formula segments in mixed lines are clipped to their line's Y range so
-        # the captured pixmap doesn't bleed adjacent-line prose into the overlay.
         formula_captures: list[tuple[fitz.Rect, fitz.Pixmap, dict]] = []
 
         for block in blocks_sorted:
@@ -317,82 +325,115 @@ def build_pdf_inplace(
                                 if not clipped.is_empty:
                                     formula_captures.append((clipped, page.get_pixmap(matrix=mat3, clip=clipped), block))
 
-        # ── Phase 2: calculate new position and needed height for each block ───
-        # block_layout[id(block)] = {"actual_y0", "actual_height", "prose_data"|None}
+        # ── Phase 2: calculate new positions, wrapping to new pages ──────────
+        # block_layout[id(block)] = {actual_y0, actual_height, page_offset, prose_data}
         block_layout: dict[int, dict] = {}
-        next_y = 0.0
+        page_offset = 0   # 0 = original page; 1, 2, … = inserted overflow pages
+        next_y = 0.0      # next available Y on the current overflow page
 
         for block in blocks_sorted:
             bid = id(block)
             bx0, by0, bx1, by1 = block["bbox"]
             orig_height = by1 - by0
             block_width = bx1 - bx0
-            actual_y0 = max(by0, next_y)
+
+            # On the original page honour the original Y order; on overflow pages
+            # just stack blocks top-to-bottom from the top margin.
+            if page_offset == 0:
+                actual_y0 = max(by0, next_y)
+            else:
+                actual_y0 = max(next_y, TOP_MARGIN)
 
             if is_formula_block(block["lines"]):
-                block_layout[bid] = {"actual_y0": actual_y0, "actual_height": orig_height, "prose_data": None}
-                next_y = actual_y0 + orig_height
-                continue
-
-            prose_lines = [l for l in block["lines"] if l.get("line_type", "prose") not in ("formula", "code")]
-            if not prose_lines:
-                block_layout[bid] = {"actual_y0": actual_y0, "actual_height": orig_height, "prose_data": None}
-                next_y = actual_y0 + orig_height
-                continue
-
-            # Build combined translated text; strip [F] markers from mixed lines.
-            text_parts: list[str] = []
-            for line in prose_lines:
-                raw = line.get("text", "")
-                prose_text = " ".join(p.strip() for p in raw.split("[F]") if p.strip())
-                if prose_text:
-                    text_parts.append(prose_text)
-            combined = "\n".join(text_parts)
-
-            first = prose_lines[0]
-            fontsize: float = first["size"]
-            bold: bool = first.get("bold", False)
-            italic: bool = first.get("italic", False)
-            raw_color = first["color"]
-            color = _int_color_to_rgb(raw_color) if isinstance(raw_color, int) else (0, 0, 0)
-            font_path, font_id = _pick_font(bold, italic)
-
-            # Line height from original inter-line Y spacing.
-            lrects = [fitz.Rect(l.get("bbox") or block["bbox"]) for l in prose_lines]
-            if len(lrects) > 1:
-                gaps = [lrects[i + 1].y0 - lrects[i].y0
-                        for i in range(len(lrects) - 1)
-                        if lrects[i + 1].y0 > lrects[i].y0]
-                lineheight = sum(gaps) / len(gaps) if gaps else fontsize * 1.2
+                actual_height = orig_height
+                prose_data = None
             else:
-                lineheight = max(lrects[0].height, fontsize * 1.2)
+                prose_lines = [l for l in block["lines"]
+                               if l.get("line_type", "prose") not in ("formula", "code")]
+                if not prose_lines:
+                    actual_height = orig_height
+                    prose_data = None
+                else:
+                    text_parts: list[str] = []
+                    for line in prose_lines:
+                        raw = line.get("text", "")
+                        pt = " ".join(p.strip() for p in raw.split("[F]") if p.strip())
+                        if pt:
+                            text_parts.append(pt)
+                    combined = "\n".join(text_parts)
 
-            needed = _measure_textbox_height(combined, fontsize, font_path, font_id, lineheight, block_width) if combined.strip() else orig_height
-            actual_height = max(orig_height, needed)
+                    first = prose_lines[0]
+                    fontsize: float = first["size"]
+                    bold: bool = first.get("bold", False)
+                    italic: bool = first.get("italic", False)
+                    raw_color = first["color"]
+                    color = _int_color_to_rgb(raw_color) if isinstance(raw_color, int) else (0, 0, 0)
+                    font_path, font_id = _pick_font(bold, italic)
+
+                    lrects = [fitz.Rect(l.get("bbox") or block["bbox"]) for l in prose_lines]
+                    if len(lrects) > 1:
+                        gaps = [lrects[i + 1].y0 - lrects[i].y0
+                                for i in range(len(lrects) - 1)
+                                if lrects[i + 1].y0 > lrects[i].y0]
+                        lh_pts = sum(gaps) / len(gaps) if gaps else fontsize * 1.2
+                    else:
+                        lh_pts = max(lrects[0].height, fontsize * 1.2)
+                    lhr = max(lh_pts / fontsize, 1.0) if fontsize > 0 else 1.2
+
+                    needed = (
+                        _measure_textbox_height(combined, fontsize, font_path, font_id, lhr, block_width)
+                        if combined.strip() else orig_height
+                    )
+                    actual_height = max(orig_height, needed)
+                    prose_data = {
+                        "text": combined,
+                        "fontsize": fontsize,
+                        "font_path": font_path,
+                        "font_id": font_id,
+                        "color": color,
+                        "lineheight": lhr,
+                    }
+
+            # Overflow: if the block would start past the page bottom, move it
+            # to the next page.  Blocks that straddle the boundary stay on the
+            # current page (PyMuPDF clips at the page edge).
+            if actual_y0 >= PAGE_H:
+                page_offset += 1
+                actual_y0 = TOP_MARGIN
+                next_y = TOP_MARGIN
 
             block_layout[bid] = {
                 "actual_y0": actual_y0,
                 "actual_height": actual_height,
-                "prose_data": {
-                    "text": combined,
-                    "fontsize": fontsize,
-                    "font_path": font_path,
-                    "font_id": font_id,
-                    "color": color,
-                    "lineheight": lineheight,
-                },
+                "page_offset": page_offset,
+                "prose_data": prose_data,
             }
             next_y = actual_y0 + actual_height
 
-        # ── Phase 3: white-fill the union of original and new block areas ──────
+        # ── Insert blank overflow pages right after the original page ─────────
+        n_extra = max((v["page_offset"] for v in block_layout.values()), default=0)
+        for k in range(n_extra):
+            doc.insert_page(orig_idx + k + 1, width=PAGE_W, height=PAGE_H)
+        extra_before += n_extra
+
+        # Re-fetch original page (its index is unchanged; we inserted after it).
+        page = doc[orig_idx]
+
+        # ── Phase 3: white-fill block areas ──────────────────────────────────
+        # For blocks staying on the original page: fill original + expansion area.
+        # For blocks moved to an overflow page: fill only the original position
+        # (the overflow page is blank — nothing to erase there).
         for block in blocks_sorted:
             info = block_layout.get(id(block))
             if info is None:
                 continue
             bx0, by0, bx1, by1 = block["bbox"]
-            new_y0 = info["actual_y0"]
-            new_y1 = new_y0 + info["actual_height"]
-            fill = fitz.Rect(bx0, min(by0, new_y0), bx1, max(by1, new_y1))
+            if info["page_offset"] == 0:
+                new_y0 = info["actual_y0"]
+                new_y1 = new_y0 + info["actual_height"]
+                fill = fitz.Rect(bx0, min(by0, new_y0), bx1, max(by1, new_y1))
+            else:
+                fill = fitz.Rect(bx0, by0, bx1, by1)
             page.draw_rect(fill, color=None, fill=(1, 1, 1))
 
         # ── Phase 4: render translated prose ─────────────────────────────────
@@ -402,6 +443,7 @@ def build_pdf_inplace(
                 continue
             pd = info["prose_data"]
             bx0, _, bx1, _ = block["bbox"]
+            render_page = doc[orig_idx + info["page_offset"]]
             new_bbox = fitz.Rect(bx0, info["actual_y0"], bx1, info["actual_y0"] + info["actual_height"])
             kw = dict(
                 fontsize=pd["fontsize"],
@@ -413,14 +455,18 @@ def build_pdf_inplace(
             )
             if pd["font_path"]:
                 kw["fontfile"] = pd["font_path"]
-            page.insert_textbox(new_bbox, pd["text"], **kw)
+            render_page.insert_textbox(new_bbox, pd["text"], **kw)
 
         # ── Phase 5: restore formula captures at shifted positions ────────────
         for orig_r, pix, block in formula_captures:
             info = block_layout.get(id(block))
-            y_delta = (info["actual_y0"] - block["bbox"][1]) if info else 0.0
+            if info is None:
+                page.insert_image(orig_r, pixmap=pix)
+                continue
+            y_delta = info["actual_y0"] - block["bbox"][1]
+            render_page = doc[orig_idx + info["page_offset"]]
             shifted = fitz.Rect(orig_r.x0, orig_r.y0 + y_delta, orig_r.x1, orig_r.y1 + y_delta)
-            page.insert_image(shifted, pixmap=pix)
+            render_page.insert_image(shifted, pixmap=pix)
 
     doc.save(output_path, garbage=4, deflate=True)
     doc.close()
