@@ -506,6 +506,7 @@ def build_pdf_inplace(
                         text_parts.append(pt)
                 combined = "\n".join(text_parts)
 
+                effective_bx1 = bx1
                 if prose_lines:
                     first = prose_lines[0]
                     fontsize = first["size"]
@@ -521,8 +522,20 @@ def build_pdf_inplace(
                     else:
                         lh_pts = max(lrects[0].height, fontsize * 1.2)
                     lhr = max(lh_pts / fontsize, 1.0) if fontsize > 0 else 1.2
-                    needed = (_measure_textbox_height(combined, fontsize, font_path, font_id, lhr, block_width)
-                              if combined.strip() else orig_height)
+                    if combined.strip():
+                        needed = _measure_textbox_height(
+                            combined, fontsize, font_path, font_id, lhr, block_width)
+                        # If text overflows the original block height, first try widening
+                        # the block to the page right margin before adding extra height.
+                        if needed > orig_height:
+                            max_right = PAGE_W - 20
+                            if bx1 < max_right:
+                                wider = max_right - bx0
+                                needed = _measure_textbox_height(
+                                    combined, fontsize, font_path, font_id, lhr, wider)
+                                effective_bx1 = bx0 + wider
+                    else:
+                        needed = orig_height
                     actual_height = max(orig_height, needed)
                     prose_data: dict | None = {
                         "text": combined, "fontsize": fontsize,
@@ -537,6 +550,7 @@ def build_pdf_inplace(
                     "actual_y0": actual_y0, "actual_height": actual_height,
                     "page_offset": page_offset, "prose_data": prose_data,
                     "has_formula_lines": False, "line_y_map": None,
+                    "effective_bx1": effective_bx1,
                 }
                 next_y = actual_y0 + actual_height
 
@@ -554,13 +568,12 @@ def build_pdf_inplace(
             info = block_layout.get(id(block))
             if info is None:
                 continue
-            # Always erase the original bbox.  If block expanded and stays on
-            # this page, also erase the expansion area.
+            ebx1 = max(bx1, info.get("effective_bx1", bx1))
             if info["actual_y0"] < PAGE_H:
                 new_y1 = min(info["actual_y0"] + info["actual_height"], PAGE_H)
-                fill = fitz.Rect(bx0, min(by0, info["actual_y0"]), bx1, max(by1, new_y1))
+                fill = fitz.Rect(bx0, min(by0, info["actual_y0"]), ebx1, max(by1, new_y1))
             else:
-                fill = fitz.Rect(bx0, by0, bx1, by1)
+                fill = fitz.Rect(bx0, by0, ebx1, by1)
             page.draw_rect(fill, color=None, fill=(1, 1, 1))
 
         # ── Phase 4: render translated prose ─────────────────────────────────
@@ -604,7 +617,8 @@ def build_pdf_inplace(
             elif info["prose_data"] is not None:
                 pd = info["prose_data"]
                 render_page = doc[orig_idx + info["page_offset"]]
-                new_bbox = fitz.Rect(bx0, info["actual_y0"], bx1, info["actual_y0"] + info["actual_height"])
+                ebx1 = info.get("effective_bx1", bx1)
+                new_bbox = fitz.Rect(bx0, info["actual_y0"], ebx1, info["actual_y0"] + info["actual_height"])
                 kw = dict(fontsize=pd["fontsize"], fontname=pd["font_id"], color=pd["color"],
                           lineheight=pd["lineheight"], align=fitz.TEXT_ALIGN_LEFT, overlay=True)
                 if pd["font_path"]:
