@@ -1,4 +1,5 @@
 import os
+import re
 import fitz
 from core.extractor import is_formula_block
 from reportlab.lib.pagesizes import A4
@@ -267,6 +268,77 @@ def _measure_textbox_height(
     return TALL - max(rc, 0.0)
 
 
+def _merge_formula_groups(sorted_blocks: list[dict]) -> list[dict]:
+    """Merge formula blocks at the same visual Y into synthetic group blocks.
+
+    Formula components of one display equation (∑ body, superscript N-1,
+    subscript i=0, fraction bar, etc.) live in separate PDF text blocks but
+    share the same Y range.  Grouping them lets reflow shift the whole formula
+    as one unit so its pieces don't spread apart.
+
+    Two formula blocks are in the same group when their Y ranges are within
+    3 pt of each other (they touch or have a small rendering gap).
+    """
+    # Pass 1: cluster formula blocks by Y-overlap
+    gid_counter = 0
+    bid_to_gid: dict[int, int] = {}
+    gid_bounds: dict[int, list[float]] = {}  # gid -> [x0, y0, x1, y1]
+
+    for block in sorted_blocks:
+        if not is_formula_block(block["lines"]):
+            continue
+        bx0, by0, bx1, by1 = block["bbox"]
+        matched: int | None = None
+        for gid, gr in gid_bounds.items():
+            if by0 <= gr[3] + 3 and by1 >= gr[1] - 3:
+                matched = gid
+                break
+        if matched is None:
+            matched = gid_counter
+            gid_counter += 1
+            gid_bounds[matched] = [bx0, by0, bx1, by1]
+        else:
+            gr = gid_bounds[matched]
+            gr[0] = min(gr[0], bx0)
+            gr[1] = min(gr[1], by0)
+            gr[2] = max(gr[2], bx1)
+            gr[3] = max(gr[3], by1)
+        bid_to_gid[id(block)] = matched
+
+    # Pass 2: collect members per group
+    gid_members: dict[int, list[dict]] = {}
+    for block in sorted_blocks:
+        if is_formula_block(block["lines"]):
+            gid = bid_to_gid[id(block)]
+            gid_members.setdefault(gid, []).append(block)
+
+    # Pass 3: build result, replacing multi-member groups with synthetic blocks
+    seen_gids: set[int] = set()
+    result: list[dict] = []
+    for block in sorted_blocks:
+        if not is_formula_block(block["lines"]):
+            result.append(block)
+            continue
+        gid = bid_to_gid[id(block)]
+        if gid in seen_gids:
+            continue
+        seen_gids.add(gid)
+        members = gid_members[gid]
+        if len(members) == 1:
+            result.append(members[0])
+        else:
+            gr = gid_bounds[gid]
+            result.append({
+                "_is_group": True,
+                "_members": members,
+                "page": members[0]["page"],
+                "bbox": (gr[0], gr[1], gr[2], gr[3]),
+                "type": "text",
+                "lines": [],  # is_formula_block([]) == True
+            })
+    return result
+
+
 def build_pdf_inplace(
     original_pdf_path: str,
     translated_blocks: list[dict],
@@ -300,14 +372,15 @@ def build_pdf_inplace(
         blocks_sorted = sorted(blocks, key=lambda b: b["bbox"][1])
         TOP_MARGIN = blocks_sorted[0]["bbox"][1] if blocks_sorted else 36.0
 
+        # Group formula blocks that share the same visual Y row so they shift
+        # as a unit (prevents display-equation components from spreading apart).
+        effective_blocks = _merge_formula_groups(blocks_sorted)
+
         # ── Phase 1: capture formula content ─────────────────────────────────
-        # Structured entries so Phase 5 can use per-line Y when available.
         # cap_type: "block" | "line" | "seg"
-        # For "seg": use the FULL segment bbox (no Y-clip to line range) so
-        #   superscripts/subscripts are captured completely.
         formula_captures: list[dict] = []
 
-        for block in blocks_sorted:
+        for block in effective_blocks:
             if is_formula_block(block["lines"]):
                 r = fitz.Rect(block["bbox"])
                 formula_captures.append({
@@ -329,11 +402,16 @@ def build_pdf_inplace(
                         for seg in line.get("segments", []):
                             if seg["type"] != "prose":
                                 seg_r = fitz.Rect(seg["bbox"])
-                                if not seg_r.is_empty:
+                                # Clip to the line's Y range so we don't capture
+                                # pixels from adjacent lines above/below.
+                                # line_r.y0 = min(all span y0) which already includes
+                                # superscripts; line_r.y1 includes subscripts.
+                                clipped = fitz.Rect(seg_r.x0, line_r.y0, seg_r.x1, line_r.y1)
+                                if not clipped.is_empty:
                                     formula_captures.append({
                                         "cap_type": "seg", "block": block,
-                                        "line_idx": li, "orig_r": seg_r,
-                                        "pix": page.get_pixmap(matrix=mat3, clip=seg_r),
+                                        "line_idx": li, "orig_r": clipped,
+                                        "pix": page.get_pixmap(matrix=mat3, clip=clipped),
                                     })
 
         # ── Phase 2: compute layout ────────────────────────────────────────
@@ -343,7 +421,7 @@ def build_pdf_inplace(
         page_offset = 0
         next_y = 0.0
 
-        for block in blocks_sorted:
+        for block in effective_blocks:
             bid = id(block)
             bx0, by0, bx1, by1 = block["bbox"]
             orig_height = by1 - by0
@@ -471,7 +549,7 @@ def build_pdf_inplace(
         page = doc[orig_idx]
 
         # ── Phase 3: white-fill original block areas on the original page ────
-        for block in blocks_sorted:
+        for block in effective_blocks:
             bx0, by0, bx1, by1 = block["bbox"]
             info = block_layout.get(id(block))
             if info is None:
@@ -486,7 +564,7 @@ def build_pdf_inplace(
             page.draw_rect(fill, color=None, fill=(1, 1, 1))
 
         # ── Phase 4: render translated prose ─────────────────────────────────
-        for block in blocks_sorted:
+        for block in effective_blocks:
             info = block_layout.get(id(block))
             if info is None:
                 continue

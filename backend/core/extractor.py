@@ -232,12 +232,11 @@ def extract_blocks(pdf_path: str) -> list[dict]:
                     for seg in raw_segs:
                         if segments and segments[-1]["type"] == seg["type"]:
                             segments[-1]["text"] += seg["text"]
-                            segments[-1]["bbox"][2] = max(
-                                segments[-1]["bbox"][2], seg["bbox"][2]
-                            )
-                            segments[-1]["bbox"][3] = max(
-                                segments[-1]["bbox"][3], seg["bbox"][3]
-                            )
+                            # Grow bbox to the true union of all merged spans.
+                            segments[-1]["bbox"][0] = min(segments[-1]["bbox"][0], seg["bbox"][0])
+                            segments[-1]["bbox"][1] = min(segments[-1]["bbox"][1], seg["bbox"][1])
+                            segments[-1]["bbox"][2] = max(segments[-1]["bbox"][2], seg["bbox"][2])
+                            segments[-1]["bbox"][3] = max(segments[-1]["bbox"][3], seg["bbox"][3])
                         else:
                             segments.append(dict(seg))
 
