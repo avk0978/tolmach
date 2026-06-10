@@ -8,8 +8,8 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.RemoveField(
-            model_name='translationjob',
-            name='use_new_layout',
+        migrations.RunSQL(
+            sql='ALTER TABLE jobs_translationjob DROP COLUMN IF EXISTS use_new_layout;',
+            reverse_sql='',
         ),
     ]
