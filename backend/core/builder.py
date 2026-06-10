@@ -276,6 +276,55 @@ def _measure_textbox_height(
     return TALL - max(rc, 0.0)
 
 
+def _layout_mixed_line_segs(
+    parts: list[str],
+    seg_orig_rects: list[fitz.Rect],
+    bx0: float, bx1: float, target_y0: float,
+    fontsize: float, font_path: str | None, font_id: str,
+    lineheight_ratio: float,
+) -> list[fitz.Rect | None]:
+    """Word-wrap simulation: placement rects for formula segs in a mixed line.
+
+    parts: raw.split("[F]") — prose parts surrounding formula positions.
+    seg_orig_rects: original bboxes of formula segs (clipped to line height).
+    Returns one Rect per seg (or None on error).
+    """
+    n_segs = len(parts) - 1
+    if n_segs <= 0:
+        return []
+    try:
+        fnt = fitz.Font(fontfile=font_path) if font_path else fitz.Font(fontname=font_id)
+    except Exception:
+        return [None] * n_segs
+
+    line_h = fontsize * lineheight_ratio
+    cur_x = bx0
+    cur_y = target_y0
+    result: list[fitz.Rect | None] = []
+
+    for i, part in enumerate(parts):
+        if part:
+            pw = fnt.text_length(part, fontsize=fontsize)
+            if cur_x + pw > bx1 and cur_x > bx0:
+                cur_x = bx0
+                cur_y += line_h
+            cur_x += pw
+        if i < n_segs:
+            if i < len(seg_orig_rects):
+                seg_r = seg_orig_rects[i]
+                seg_w = max(seg_r.x1 - seg_r.x0, 1.0)
+                seg_h = seg_r.y1 - seg_r.y0
+            else:
+                seg_w, seg_h = fontsize * 0.6, line_h
+            if cur_x + seg_w > bx1 and cur_x > bx0:
+                cur_x = bx0
+                cur_y += line_h
+            result.append(fitz.Rect(cur_x, cur_y, cur_x + seg_w, cur_y + seg_h))
+            cur_x += seg_w
+
+    return result
+
+
 def _merge_formula_groups(sorted_blocks: list[dict]) -> list[dict]:
     """Merge formula blocks at the same visual Y into synthetic group blocks.
 
@@ -407,6 +456,7 @@ def build_pdf_inplace(
                             "pix": page.get_pixmap(matrix=mat3, clip=line_r),
                         })
                     else:
+                        seg_idx_in_line = 0
                         for seg in line.get("segments", []):
                             if seg["type"] != "prose":
                                 seg_r = fitz.Rect(seg["bbox"])
@@ -418,9 +468,11 @@ def build_pdf_inplace(
                                 if not clipped.is_empty:
                                     formula_captures.append({
                                         "cap_type": "seg", "block": block,
-                                        "line_idx": li, "orig_r": clipped,
+                                        "line_idx": li, "seg_idx": seg_idx_in_line,
+                                        "orig_r": clipped,
                                         "pix": page.get_pixmap(matrix=mat3, clip=clipped),
                                     })
+                                    seg_idx_in_line += 1
 
         # ── Phase 2: compute layout ────────────────────────────────────────
         # For blocks with formula lines: per-line Y map.
@@ -440,7 +492,7 @@ def build_pdf_inplace(
             else:
                 actual_y0 = max(next_y, TOP_MARGIN)
 
-            if actual_y0 >= PAGE_H:
+            if actual_y0 + orig_height > PAGE_H:
                 page_offset += 1
                 actual_y0 = TOP_MARGIN
                 next_y = TOP_MARGIN
@@ -455,7 +507,7 @@ def build_pdf_inplace(
                 continue
 
             has_formula_lines = any(
-                l.get("line_type", "prose") in ("formula", "code")
+                l.get("line_type", "prose") in ("formula", "code", "mixed")
                 for l in block["lines"]
             )
 
@@ -604,14 +656,19 @@ def build_pdf_inplace(
             if info is None:
                 continue
             ebx1 = max(bx1, info.get("effective_bx1", bx1))
-            if info["actual_y0"] < PAGE_H:
+            page_off = info.get("page_offset", 0)
+            if page_off == 0 and info["actual_y0"] < PAGE_H:
                 new_y1 = min(info["actual_y0"] + info["actual_height"], PAGE_H)
                 fill = fitz.Rect(bx0, min(by0, info["actual_y0"]), ebx1, max(by1, new_y1))
             else:
+                # Block overflowed to another page: erase only the original position.
                 fill = fitz.Rect(bx0, by0, ebx1, by1)
             page.draw_rect(fill, color=None, fill=(1, 1, 1))
 
         # ── Phase 4: render translated prose ─────────────────────────────────
+        # seg_positions: (id(block), line_idx, seg_idx) → (Rect, render_page_idx)
+        seg_positions: dict[tuple[int, int, int], tuple[fitz.Rect, int]] = {}
+
         for block in effective_blocks:
             info = block_layout.get(id(block))
             if info is None:
@@ -622,7 +679,8 @@ def build_pdf_inplace(
                 # Per-line rendering
                 lym = info["line_y_map"]
                 for li, line in enumerate(block["lines"]):
-                    if line.get("line_type", "prose") in ("formula", "code"):
+                    lt_cur = line.get("line_type", "prose")
+                    if lt_cur in ("formula", "code"):
                         continue
                     entry = lym.get(li) if lym else None
                     if entry is None:
@@ -648,6 +706,26 @@ def build_pdf_inplace(
                         fitz.Rect(bx0, target_y0, bx1, target_y0 + target_height),
                         prose_text, **kw,
                     )
+                    # For mixed lines: compute word-wrap positions for formula segs.
+                    if lt_cur == "mixed":
+                        parts = raw.split("[F]")
+                        seg_rects_orig: list[fitz.Rect] = []
+                        for seg in line.get("segments", []):
+                            if seg["type"] != "prose":
+                                sr = fitz.Rect(seg["bbox"])
+                                sr_clipped = fitz.Rect(sr.x0, lr.y0, sr.x1, lr.y1)
+                                seg_rects_orig.append(sr_clipped)
+                        if seg_rects_orig:
+                            placed = _layout_mixed_line_segs(
+                                parts, seg_rects_orig,
+                                bx0, bx1, target_y0,
+                                fontsize, fp, fi, lhr,
+                            )
+                            for fi_idx, rect in enumerate(placed):
+                                if rect is not None:
+                                    seg_positions[(id(block), li, fi_idx)] = (
+                                        rect, orig_idx + line_off
+                                    )
 
             elif info["prose_data"] is not None:
                 pd = info["prose_data"]
@@ -686,6 +764,24 @@ def build_pdf_inplace(
 
             elif cap_type in ("line", "seg") and info.get("has_formula_lines"):
                 li = cap["line_idx"]
+
+                # For seg caps: check if Phase 4 computed a word-wrap position.
+                if cap_type == "seg":
+                    fi_idx = cap.get("seg_idx", 0)
+                    sp_key = (id(block), li, fi_idx)
+                    if sp_key in seg_positions:
+                        rect, rp_idx = seg_positions[sp_key]
+                        render_page = doc[rp_idx]
+                        render_page.insert_image(rect, pixmap=pix)
+                        _blog.debug("PH5 seg(wordwrap) block=%s line[%d] seg[%d] → rect=%s",
+                                    list(map(lambda v: round(v,1), block["bbox"])), li, fi_idx,
+                                    list(map(lambda v: round(v,1), rect)))
+                        _last_f_block = block
+                        _last_f_orig_y0 = orig_r.y0
+                        _last_f_placed_y0 = rect.y0
+                        _last_f_page_idx = rp_idx
+                        continue
+
                 lym = info.get("line_y_map")
                 entry = lym.get(li) if lym else None
                 if entry is None:
@@ -706,7 +802,6 @@ def build_pdf_inplace(
                                 orig_r.y0, orig_line_y0, target_y0, y_delta, orig_r.y0 + y_delta)
 
             else:
-                # Pure prose block (formula segments): block-level shift
                 y_delta = info["actual_y0"] - block["bbox"][1]
                 rp_idx = orig_idx + info.get("page_offset", 0)
                 render_page = doc[rp_idx]
