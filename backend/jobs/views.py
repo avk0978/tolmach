@@ -7,7 +7,7 @@ from rest_framework.parsers import MultiPartParser
 
 from .models import TranslationJob
 from .serializers import JobUploadSerializer, JobStatusSerializer
-from .tasks import analyze_job
+from .tasks import analyze_job, translate_job
 from core.extractor import extract_blocks, classify_block
 from core.builder import build_pdf_debug, build_pdf_highlight_skipped
 
@@ -160,6 +160,63 @@ class JobHighlightPdfView(APIView):
             filename=f"preview_{job.original_filename}",
             content_type="application/pdf",
         )
+
+
+class JobStartView(APIView):
+    """Start translation immediately (bypasses payment — for testing)."""
+
+    def post(self, request, job_id):
+        try:
+            job = TranslationJob.objects.get(id=job_id)
+        except TranslationJob.DoesNotExist:
+            return Response({"error": "Job not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if job.status not in (
+            TranslationJob.Status.PENDING_PAYMENT,
+            TranslationJob.Status.ANALYZED,
+        ):
+            return Response(
+                {"error": f"Cannot start job with status '{job.status}'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        job.status = TranslationJob.Status.PAID
+        job.save(update_fields=["status"])
+
+        translate_job.delay(str(job.id))
+
+        return Response(JobStatusSerializer(job, context={"request": request}).data)
+
+
+class JobSkipBlocksView(APIView):
+    def patch(self, request, job_id):
+        try:
+            job = TranslationJob.objects.get(id=job_id)
+        except TranslationJob.DoesNotExist:
+            return Response({"error": "Job not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if job.status != TranslationJob.Status.PENDING_PAYMENT:
+            return Response(
+                {"error": "Can only set skip blocks before payment."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        indices = request.data.get("skip_block_indices", [])
+        if not isinstance(indices, list):
+            return Response(
+                {"error": "skip_block_indices must be a list."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            job.skip_block_indices = [int(i) for i in indices]
+        except (TypeError, ValueError):
+            return Response(
+                {"error": "All indices must be integers."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        job.save(update_fields=["skip_block_indices"])
+        return Response({"skip_block_indices": job.skip_block_indices})
 
 
 class JobDownloadView(APIView):

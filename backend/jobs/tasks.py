@@ -71,7 +71,10 @@ def translate_job(job_id: str):
         else:
             # Native PDF: in-place block replacement with layout preservation
             blocks = extract_blocks(job.input_file.path)
-            translated = translate_blocks(blocks, job.source_lang, job.target_lang, quality)
+            translated = translate_blocks(
+                blocks, job.source_lang, job.target_lang, quality,
+                skip_block_indices=list(job.skip_block_indices or []),
+            )
             build_pdf_inplace(job.input_file.path, translated, output_path)
 
         job.output_file = f"results/{filename}"

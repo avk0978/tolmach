@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Tolmach — Переводчик PDF",
-  description: "Профессиональный перевод PDF документов. Оплата только за результат.",
+  title: "Толмач — Переклад PDF",
+  description: "Переклад PDF-документів зі збереженням формул та оформлення. Для викладачів і студентів.",
 };
 
 export default function RootLayout({
