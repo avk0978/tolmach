@@ -1,7 +1,15 @@
 import os
 import re
+import logging
 import fitz
 from core.extractor import is_formula_block
+
+_blog = logging.getLogger("builder_layout")
+if not _blog.handlers:
+    _fh = logging.FileHandler("/tmp/tolmach_builder.log", encoding="utf-8")
+    _fh.setFormatter(logging.Formatter("%(message)s"))
+    _blog.addHandler(_fh)
+    _blog.setLevel(logging.DEBUG)
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import cm
@@ -453,22 +461,41 @@ def build_pdf_inplace(
 
             if has_formula_lines:
                 # Per-line rendering: each line gets its own Y position.
+                # Lines whose original y0 falls within ROW_Y_THRESH of the first line
+                # in the current row share the same target_y — this preserves inline
+                # fractions and side-by-side formula+prose that PyMuPDF splits into
+                # multiple "lines" at nearly the same vertical position.
+                ROW_Y_THRESH = 8.0
                 line_y_map: dict[int, tuple[float, float, int]] = {}
                 cur_off = page_offset
                 line_y = actual_y0
+                row_start_y = actual_y0
+                row_first_orig_y0: float | None = None
+                row_max_h = 0.0
+                _blog.debug("PH2 block bbox=%s actual_y0=%.1f", list(map(lambda v: round(v,1), block["bbox"])), actual_y0)
 
                 for li, line in enumerate(block["lines"]):
-                    if line_y >= PAGE_H:
-                        cur_off += 1
-                        line_y = TOP_MARGIN
-
                     lt = line.get("line_type", "prose")
                     lr = fitz.Rect(line.get("bbox") or block["bbox"])
                     orig_lh = lr.height if lr.height > 1 else line.get("size", 12) * 1.2
+                    line_orig_y0 = lr.y0
+
+                    same_row = (row_first_orig_y0 is not None
+                                and abs(line_orig_y0 - row_first_orig_y0) <= ROW_Y_THRESH)
+
+                    if not same_row:
+                        # Advance past the previous row before starting a new one.
+                        if row_first_orig_y0 is not None:
+                            line_y = row_start_y + row_max_h
+                            if line_y >= PAGE_H:
+                                cur_off += 1
+                                line_y = TOP_MARGIN
+                        row_start_y = line_y
+                        row_first_orig_y0 = line_orig_y0
+                        row_max_h = 0.0
 
                     if lt in ("formula", "code"):
-                        line_y_map[li] = (line_y, orig_lh, cur_off)
-                        line_y += orig_lh
+                        actual_lh = orig_lh
                     else:
                         raw = line.get("text", "")
                         prose_text = " ".join(p.strip() for p in raw.split("[F]") if p.strip())
@@ -480,8 +507,16 @@ def build_pdf_inplace(
                             actual_lh = max(orig_lh, measured)
                         else:
                             actual_lh = orig_lh
-                        line_y_map[li] = (line_y, actual_lh, cur_off)
-                        line_y += actual_lh
+
+                    line_y_map[li] = (row_start_y, actual_lh, cur_off)
+                    row_max_h = max(row_max_h, actual_lh)
+                    _blog.debug("  line[%d] %s orig_y0=%.1f target_y=%.1f h=%.1f%s%s",
+                                li, lt, line_orig_y0, row_start_y, actual_lh,
+                                " [row]" if same_row else "",
+                                f" text={prose_text[:40]!r}" if lt not in ("formula", "code") else "")
+
+                # Advance past the final row.
+                line_y = row_start_y + row_max_h
 
                 page_offset = max(page_offset, cur_off)
                 block_layout[bid] = {
@@ -626,6 +661,12 @@ def build_pdf_inplace(
                 render_page.insert_textbox(new_bbox, pd["text"], **kw)
 
         # ── Phase 5: restore formula captures ────────────────────────────────
+        # Track the last placed formula element for cross-block anchor logic.
+        _last_f_block = None
+        _last_f_orig_y0: float | None = None
+        _last_f_placed_y0: float | None = None
+        _last_f_page_idx: int | None = None
+
         for cap in formula_captures:
             block = cap["block"]
             info = block_layout.get(id(block))
@@ -640,7 +681,8 @@ def build_pdf_inplace(
 
             if cap_type == "block":
                 y_delta = info["actual_y0"] - block["bbox"][1]
-                render_page = doc[orig_idx + info["page_offset"]]
+                rp_idx = orig_idx + info["page_offset"]
+                render_page = doc[rp_idx]
 
             elif cap_type in ("line", "seg") and info.get("has_formula_lines"):
                 li = cap["line_idx"]
@@ -648,21 +690,59 @@ def build_pdf_inplace(
                 entry = lym.get(li) if lym else None
                 if entry is None:
                     y_delta = info["actual_y0"] - block["bbox"][1]
-                    render_page = doc[orig_idx + info.get("page_offset", 0)]
+                    rp_idx = orig_idx + info.get("page_offset", 0)
+                    render_page = doc[rp_idx]
+                    _blog.debug("PH5 %s block=%s line[%d] orig_r.y0=%.1f → no lym entry, y_delta=%.1f → placed_y0=%.1f",
+                                cap_type, list(map(lambda v: round(v,1), block["bbox"])), li,
+                                orig_r.y0, y_delta, orig_r.y0 + y_delta)
                 else:
                     target_y0, _, line_off = entry
-                    # y_delta: shift from original line y0 to new line y0
                     orig_line_y0 = fitz.Rect(block["lines"][li].get("bbox") or block["bbox"]).y0
                     y_delta = target_y0 - orig_line_y0
-                    render_page = doc[orig_idx + line_off]
+                    rp_idx = orig_idx + line_off
+                    render_page = doc[rp_idx]
+                    _blog.debug("PH5 %s block=%s line[%d] orig_r.y0=%.1f orig_line_y0=%.1f target_y0=%.1f y_delta=%.1f → placed_y0=%.1f",
+                                cap_type, list(map(lambda v: round(v,1), block["bbox"])), li,
+                                orig_r.y0, orig_line_y0, target_y0, y_delta, orig_r.y0 + y_delta)
 
             else:
                 # Pure prose block (formula segments): block-level shift
                 y_delta = info["actual_y0"] - block["bbox"][1]
-                render_page = doc[orig_idx + info.get("page_offset", 0)]
+                rp_idx = orig_idx + info.get("page_offset", 0)
+                render_page = doc[rp_idx]
+                _blog.debug("PH5 %s(prose) block=%s line[%s] orig_r.y0=%.1f y_delta=%.1f → placed_y0=%.1f",
+                            cap_type, list(map(lambda v: round(v,1), block["bbox"])),
+                            cap.get("line_idx"), orig_r.y0, y_delta, orig_r.y0 + y_delta)
+
+            # Anchor cross-block formula components to preserve original y spacing.
+            # Fixes subscript/superscript groups that span two adjacent blocks: e.g.
+            # ∏^{N-1} in block A and j=0(x-xj) in block B are only 8pt apart in the
+            # original but drift 25pt apart after text-wrap expands block A's height.
+            # Only applies when: different block, same render page, orig distance < 30pt,
+            # and the anchor would move the element UP (never down).
+            if (cap_type in ("line", "seg")
+                    and _last_f_block is not None
+                    and block is not _last_f_block
+                    and rp_idx == _last_f_page_idx):
+                dy_orig = orig_r.y0 - _last_f_orig_y0
+                # True side-by-side: this formula's y0 falls inside the previous block's
+                # y range — the blocks overlap vertically in the original layout.
+                # Sequential blocks don't qualify (their y0 > prev block's y1).
+                if 0 < dy_orig and orig_r.y0 < _last_f_block["bbox"][3]:
+                    anchored_y0 = _last_f_placed_y0 + dy_orig
+                    if anchored_y0 < orig_r.y0 + y_delta:
+                        _blog.debug("PH5 anchor %s block=%s: placed_y0 %.1f→%.1f (dy_orig=%.1f)",
+                                    cap_type, list(map(lambda v: round(v,1), block["bbox"])),
+                                    orig_r.y0 + y_delta, anchored_y0, dy_orig)
+                        y_delta = anchored_y0 - orig_r.y0
 
             shifted = fitz.Rect(orig_r.x0, orig_r.y0 + y_delta, orig_r.x1, orig_r.y1 + y_delta)
             render_page.insert_image(shifted, pixmap=pix)
+
+            _last_f_block = block
+            _last_f_orig_y0 = orig_r.y0
+            _last_f_placed_y0 = orig_r.y0 + y_delta
+            _last_f_page_idx = rp_idx
 
     doc.save(output_path, garbage=4, deflate=True)
     doc.close()
