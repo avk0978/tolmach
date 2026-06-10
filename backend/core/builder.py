@@ -288,6 +288,8 @@ def _layout_mixed_line_segs(
     parts: raw.split("[F]") — prose parts surrounding formula positions.
     seg_orig_rects: original bboxes of formula segs (clipped to line height).
     Returns one Rect per seg (or None on error).
+    Word-level wrapping mirrors insert_textbox behaviour so seg x positions
+    land correctly after translated prose wraps onto a second visual line.
     """
     n_segs = len(parts) - 1
     if n_segs <= 0:
@@ -298,17 +300,30 @@ def _layout_mixed_line_segs(
         return [None] * n_segs
 
     line_h = fontsize * lineheight_ratio
+    SPACE_W = fnt.text_length(" ", fontsize=fontsize)
     cur_x = bx0
     cur_y = target_y0
     result: list[fitz.Rect | None] = []
 
+    def _place_word(word: str) -> None:
+        nonlocal cur_x, cur_y
+        ww = fnt.text_length(word, fontsize=fontsize)
+        if cur_x + ww > bx1 and cur_x > bx0:
+            cur_x = bx0
+            cur_y += line_h
+        cur_x += ww
+
     for i, part in enumerate(parts):
-        if part:
-            pw = fnt.text_length(part, fontsize=fontsize)
-            if cur_x + pw > bx1 and cur_x > bx0:
-                cur_x = bx0
-                cur_y += line_h
-            cur_x += pw
+        # Lay out this prose part word by word (matches insert_textbox wrapping).
+        tokens = part.split(" ")
+        for j, tok in enumerate(tokens):
+            if tok:
+                _place_word(tok)
+            # Add inter-word space (clamped so we never exceed bx1).
+            if j < len(tokens) - 1:
+                cur_x = min(cur_x + SPACE_W, bx1)
+
+        # Formula seg that follows this prose part.
         if i < n_segs:
             if i < len(seg_orig_rects):
                 seg_r = seg_orig_rects[i]
@@ -481,7 +496,7 @@ def build_pdf_inplace(
         page_offset = 0
         next_y = 0.0
 
-        for block in effective_blocks:
+        for idx, block in enumerate(effective_blocks):
             bid = id(block)
             bx0, by0, bx1, by1 = block["bbox"]
             orig_height = by1 - by0
@@ -498,6 +513,19 @@ def build_pdf_inplace(
                 next_y = TOP_MARGIN
 
             if is_formula_block(block["lines"]):
+                # Look-ahead: if the next non-formula block won't fit after this formula,
+                # move the formula to the next page too — prevents formula being "stranded"
+                # on page N while the prose that follows it overflows to page N+1.
+                _lookahead_triggered = False
+                for nb in effective_blocks[idx + 1:]:
+                    if not is_formula_block(nb.get("lines", [])):
+                        nb_h = nb["bbox"][3] - nb["bbox"][1]
+                        if actual_y0 + orig_height + nb_h > PAGE_H:
+                            page_offset += 1
+                            actual_y0 = TOP_MARGIN
+                            next_y = TOP_MARGIN
+                            _lookahead_triggered = True
+                        break
                 block_layout[bid] = {
                     "actual_y0": actual_y0, "actual_height": orig_height,
                     "page_offset": page_offset, "prose_data": None,
@@ -518,12 +546,14 @@ def build_pdf_inplace(
                 # fractions and side-by-side formula+prose that PyMuPDF splits into
                 # multiple "lines" at nearly the same vertical position.
                 ROW_Y_THRESH = 8.0
-                line_y_map: dict[int, tuple[float, float, int]] = {}
+                # tuple: (target_y0, height, page_offset, prose_x0)
+                line_y_map: dict[int, tuple[float, float, int, float]] = {}
                 cur_off = page_offset
                 line_y = actual_y0
                 row_start_y = actual_y0
                 row_first_orig_y0: float | None = None
                 row_max_h = 0.0
+                row_formula_x1: float = bx0  # rightmost formula edge in current row
                 _blog.debug("PH2 block bbox=%s actual_y0=%.1f", list(map(lambda v: round(v,1), block["bbox"])), actual_y0)
 
                 for li, line in enumerate(block["lines"]):
@@ -545,22 +575,29 @@ def build_pdf_inplace(
                         row_start_y = line_y
                         row_first_orig_y0 = line_orig_y0
                         row_max_h = 0.0
+                        row_formula_x1 = bx0  # reset formula extent for new row
 
                     if lt in ("formula", "code"):
+                        # Track the rightmost edge of formula lines in this row
+                        # so prose on the same row can start after them.
+                        row_formula_x1 = max(row_formula_x1, lr.x1)
                         actual_lh = orig_lh
+                        prose_x0 = bx0
                     else:
+                        prose_x0 = row_formula_x1  # prose starts after any formula in the row
                         raw = line.get("text", "")
                         prose_text = " ".join(p.strip() for p in raw.split("[F]") if p.strip())
                         fontsize = line.get("size", 12.0)
                         fp, fi = _pick_font(line.get("bold", False), line.get("italic", False))
                         lhr = max(orig_lh / fontsize, 1.0) if fontsize > 0 else 1.2
+                        prose_width = max(bx1 - prose_x0, block_width * 0.3)
                         if prose_text.strip():
-                            measured = _measure_textbox_height(prose_text, fontsize, fp, fi, lhr, block_width)
+                            measured = _measure_textbox_height(prose_text, fontsize, fp, fi, lhr, prose_width)
                             actual_lh = max(orig_lh, measured)
                         else:
                             actual_lh = orig_lh
 
-                    line_y_map[li] = (row_start_y, actual_lh, cur_off)
+                    line_y_map[li] = (row_start_y, actual_lh, cur_off, prose_x0)
                     row_max_h = max(row_max_h, actual_lh)
                     _blog.debug("  line[%d] %s orig_y0=%.1f target_y=%.1f h=%.1f%s%s",
                                 li, lt, line_orig_y0, row_start_y, actual_lh,
@@ -685,7 +722,7 @@ def build_pdf_inplace(
                     entry = lym.get(li) if lym else None
                     if entry is None:
                         continue
-                    target_y0, target_height, line_off = entry
+                    target_y0, target_height, line_off, prose_x0 = entry
                     raw = line.get("text", "")
                     prose_text = " ".join(p.strip() for p in raw.split("[F]") if p.strip())
                     if not prose_text.strip():
@@ -703,7 +740,7 @@ def build_pdf_inplace(
                         kw["fontfile"] = fp
                     render_page = doc[orig_idx + line_off]
                     render_page.insert_textbox(
-                        fitz.Rect(bx0, target_y0, bx1, target_y0 + target_height),
+                        fitz.Rect(prose_x0, target_y0, bx1, target_y0 + target_height),
                         prose_text, **kw,
                     )
                     # For mixed lines: compute word-wrap positions for formula segs.
@@ -718,7 +755,7 @@ def build_pdf_inplace(
                         if seg_rects_orig:
                             placed = _layout_mixed_line_segs(
                                 parts, seg_rects_orig,
-                                bx0, bx1, target_y0,
+                                prose_x0, bx1, target_y0,
                                 fontsize, fp, fi, lhr,
                             )
                             for fi_idx, rect in enumerate(placed):
@@ -742,7 +779,10 @@ def build_pdf_inplace(
         # Track the last placed formula element for cross-block anchor logic.
         _last_f_block = None
         _last_f_orig_y0: float | None = None
+        _last_f_orig_x0: float | None = None
+        _last_f_orig_x1: float | None = None
         _last_f_placed_y0: float | None = None
+        _last_f_placed_x0: float | None = None
         _last_f_page_idx: int | None = None
 
         for cap in formula_captures:
@@ -778,7 +818,10 @@ def build_pdf_inplace(
                                     list(map(lambda v: round(v,1), rect)))
                         _last_f_block = block
                         _last_f_orig_y0 = orig_r.y0
+                        _last_f_orig_x0 = orig_r.x0
+                        _last_f_orig_x1 = orig_r.x1
                         _last_f_placed_y0 = rect.y0
+                        _last_f_placed_x0 = rect.x0
                         _last_f_page_idx = rp_idx
                         continue
 
@@ -792,7 +835,7 @@ def build_pdf_inplace(
                                 cap_type, list(map(lambda v: round(v,1), block["bbox"])), li,
                                 orig_r.y0, y_delta, orig_r.y0 + y_delta)
                 else:
-                    target_y0, _, line_off = entry
+                    target_y0, _, line_off, _ = entry
                     orig_line_y0 = fitz.Rect(block["lines"][li].get("bbox") or block["bbox"]).y0
                     y_delta = target_y0 - orig_line_y0
                     rp_idx = orig_idx + line_off
@@ -809,12 +852,15 @@ def build_pdf_inplace(
                             cap_type, list(map(lambda v: round(v,1), block["bbox"])),
                             cap.get("line_idx"), orig_r.y0, y_delta, orig_r.y0 + y_delta)
 
-            # Anchor cross-block formula components to preserve original y spacing.
+            # Save original x before any anchor modifications.
+            _cap_orig_x0 = orig_r.x0
+            _cap_orig_x1 = orig_r.x1
+
+            # Anchor cross-block formula components to preserve original spacing.
             # Fixes subscript/superscript groups that span two adjacent blocks: e.g.
-            # ∏^{N-1} in block A and j=0(x-xj) in block B are only 8pt apart in the
-            # original but drift 25pt apart after text-wrap expands block A's height.
-            # Only applies when: different block, same render page, orig distance < 30pt,
-            # and the anchor would move the element UP (never down).
+            # ∏^{N-1} in block A and _{j=0}(x-xj) in block B — after word-wrap the
+            # seg cap for ∏ moves to a new x while the line cap stays at original x,
+            # creating a large visual gap.
             if (cap_type in ("line", "seg")
                     and _last_f_block is not None
                     and block is not _last_f_block
@@ -824,19 +870,38 @@ def build_pdf_inplace(
                 # y range — the blocks overlap vertically in the original layout.
                 # Sequential blocks don't qualify (their y0 > prev block's y1).
                 if 0 < dy_orig and orig_r.y0 < _last_f_block["bbox"][3]:
+                    # Y-anchor: snap upward only (never push down).
                     anchored_y0 = _last_f_placed_y0 + dy_orig
                     if anchored_y0 < orig_r.y0 + y_delta:
-                        _blog.debug("PH5 anchor %s block=%s: placed_y0 %.1f→%.1f (dy_orig=%.1f)",
+                        _blog.debug("PH5 y-anchor %s block=%s: placed_y0 %.1f→%.1f (dy_orig=%.1f)",
                                     cap_type, list(map(lambda v: round(v,1), block["bbox"])),
                                     orig_r.y0 + y_delta, anchored_y0, dy_orig)
                         y_delta = anchored_y0 - orig_r.y0
+
+                    # X-anchor: if the previous cap was shifted in x by word-wrap,
+                    # apply the same dx so adjacent formula pieces stay together.
+                    if (_last_f_orig_x0 is not None and _last_f_placed_x0 is not None
+                            and _last_f_orig_x1 is not None):
+                        dx_placed = _last_f_placed_x0 - _last_f_orig_x0
+                        if (dx_placed != 0
+                                and _last_f_orig_x0 <= orig_r.x0 <= _last_f_orig_x1 + 5):
+                            new_x0 = orig_r.x0 + dx_placed
+                            new_x1 = orig_r.x1 + dx_placed
+                            if 0 <= new_x0 and new_x1 <= PAGE_W:
+                                _blog.debug("PH5 x-anchor %s block=%s: x0 %.1f→%.1f (dx=%.1f)",
+                                            cap_type, list(map(lambda v: round(v,1), block["bbox"])),
+                                            orig_r.x0, new_x0, dx_placed)
+                                orig_r = fitz.Rect(new_x0, orig_r.y0, new_x1, orig_r.y1)
 
             shifted = fitz.Rect(orig_r.x0, orig_r.y0 + y_delta, orig_r.x1, orig_r.y1 + y_delta)
             render_page.insert_image(shifted, pixmap=pix)
 
             _last_f_block = block
             _last_f_orig_y0 = orig_r.y0
+            _last_f_orig_x0 = _cap_orig_x0
+            _last_f_orig_x1 = _cap_orig_x1
             _last_f_placed_y0 = orig_r.y0 + y_delta
+            _last_f_placed_x0 = orig_r.x0
             _last_f_page_idx = rp_idx
 
     doc.save(output_path, garbage=4, deflate=True)
