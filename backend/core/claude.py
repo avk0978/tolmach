@@ -64,9 +64,14 @@ def extract_text_vision(pdf_path: str) -> list[dict]:
     doc = fitz.open(pdf_path)
     pages = []
     for i, page in enumerate(doc):
-        mat = fitz.Matrix(2.0, 2.0)
+        # Cap longest side to 1600px to stay within Claude API 5MB image limit
+        rect = page.rect
+        long_side = max(rect.width, rect.height)
+        scale = min(2.0, 1600.0 / long_side) if long_side > 0 else 2.0
+        mat = fitz.Matrix(scale, scale)
         pix = page.get_pixmap(matrix=mat)
-        img_data = base64.standard_b64encode(pix.tobytes("png")).decode("utf-8")
+        # JPEG is 5-10x smaller than PNG — avoids 413 for large phone photos
+        img_data = base64.standard_b64encode(pix.tobytes("jpeg")).decode("utf-8")
 
         message = client.messages.create(
             model="claude-haiku-4-5-20251001",
@@ -78,7 +83,7 @@ def extract_text_vision(pdf_path: str) -> list[dict]:
                         "type": "image",
                         "source": {
                             "type": "base64",
-                            "media_type": "image/png",
+                            "media_type": "image/jpeg",
                             "data": img_data,
                         },
                     },
