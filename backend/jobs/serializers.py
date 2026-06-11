@@ -21,6 +21,7 @@ class JobStatusSerializer(serializers.ModelSerializer):
             "source_lang", "target_lang", "output_format",
             "preview_text", "price_cents", "price_euros",
             "created_at", "expires_at", "download_url",
+            "skip_block_indices",
         ]
 
     def get_download_url(self, obj):

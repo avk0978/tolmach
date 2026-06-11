@@ -1,5 +1,6 @@
 "use client";
 import { useState, useCallback } from "react";
+import { useLang } from "@/lib/lang-context";
 
 declare global {
   interface Window {
@@ -45,6 +46,7 @@ function loadWfpScript(): Promise<void> {
 }
 
 export default function PaymentForm({ data, onApproved }: PaymentFormProps) {
+  const { t } = useLang();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -57,11 +59,11 @@ export default function PaymentForm({ data, onApproved }: PaymentFormProps) {
       if (e.data === "WfpWidgetEventApproved") {
         onApproved();
       } else if (e.data === "WfpWidgetEventDeclined") {
-        setError("Платіж відхилено. Спробуйте ще раз.");
+        setError(t.pay_declined);
       }
       setLoading(false);
     });
-  }, [data, onApproved]);
+  }, [data, onApproved, t.pay_declined]);
 
   return (
     <div className="space-y-3">
@@ -71,7 +73,7 @@ export default function PaymentForm({ data, onApproved }: PaymentFormProps) {
         disabled={loading}
         className="w-full bg-green-600 hover:bg-green-700 disabled:bg-gray-300 text-white font-semibold py-3 rounded-xl transition-colors"
       >
-        {loading ? "Завантаження..." : "Оплатити і перекласти"}
+        {loading ? t.pay_loading_wfp : t.pay_btn}
       </button>
     </div>
   );

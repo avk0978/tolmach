@@ -44,6 +44,13 @@ class TranslationJob(models.Model):
     price_cents = models.IntegerField(default=0)
     payment_ref = models.CharField(max_length=255, blank=True)
     paid_at = models.DateTimeField(null=True, blank=True)
+    promo_code = models.ForeignKey(
+        'billing.PromoCode', null=True, blank=True,
+        on_delete=models.SET_NULL, related_name='jobs',
+    )
+
+    # Translation config (set before payment)
+    skip_block_indices = models.JSONField(default=list, blank=True)
 
     # Error info
     error_message = models.TextField(blank=True)

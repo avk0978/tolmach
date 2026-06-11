@@ -14,6 +14,10 @@ class PromoCode(models.Model):
     use_count = models.IntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
 
+    def save(self, *args, **kwargs):
+        self.code = self.code.upper()
+        super().save(*args, **kwargs)
+
     def __str__(self):
         if self.discount_type == self.DiscountType.FREE:
             return f"{self.code} (бесплатно)"
@@ -21,3 +25,16 @@ class PromoCode(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+
+
+class DictionaryEntry(models.Model):
+    term = models.CharField(max_length=200, unique=True)
+    note = models.CharField(max_length=300, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["term"]
+        verbose_name_plural = "Terms (Do Not Translate)"
+
+    def __str__(self):
+        return self.term

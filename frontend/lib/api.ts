@@ -45,6 +45,25 @@ export type PromoResult =
   | { discount_type: "free" }
   | { discount_type: "percent"; discount_percent: number; final_price_cents: number };
 
+export async function updateSkipBlocks(jobId: string, indices: number[]): Promise<void> {
+  const res = await fetch(`${BASE}/jobs/${jobId}/skip-blocks`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ skip_block_indices: indices }),
+  });
+  if (!res.ok) throw new Error("Failed to save skip blocks");
+}
+
+export async function startTranslation(jobId: string): Promise<Job> {
+  const res = await fetch(`${BASE}/jobs/${jobId}/start`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  if (!res.ok) throw new Error((await res.json()).error || "Failed to start");
+  return res.json();
+}
+
 export async function applyPromo(jobId: string, code: string): Promise<PromoResult> {
   const res = await fetch(`${BASE}/billing/apply-promo/${jobId}`, {
     method: "POST",

@@ -24,6 +24,7 @@ export interface Job {
   created_at: string;
   expires_at: string;
   download_url: string | null;
+  skip_block_indices: number[];
 }
 
 export interface DebugLine {
