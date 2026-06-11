@@ -63,6 +63,9 @@ export default function JobPage() {
     if (!job || starting) return;
     setStarting(true);
     try {
+      // Always sync current skip selection before starting — user may have selected
+      // blocks without explicitly clicking "Зберегти".
+      await updateSkipBlocks(job.id, skipIndices);
       await startTranslation(job.id);
       setPollingKey(k => k + 1);
     } catch (err: unknown) {

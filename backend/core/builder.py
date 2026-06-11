@@ -670,6 +670,13 @@ def build_pdf_inplace(
                     actual_height = orig_height
                     prose_data = None
 
+                # Re-check overflow after computing actual height — translated text
+                # may be taller than the original, causing the block to cross the
+                # page boundary even though orig_height fit on the current page.
+                if actual_y0 + actual_height > PAGE_H:
+                    page_offset += 1
+                    actual_y0 = TOP_MARGIN
+
                 block_layout[bid] = {
                     "actual_y0": actual_y0, "actual_height": actual_height,
                     "page_offset": page_offset, "prose_data": prose_data,
