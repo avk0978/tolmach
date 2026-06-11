@@ -18,14 +18,22 @@ class TranslationJob(models.Model):
     class OutputFormat(models.TextChoices):
         PDF = "pdf", "PDF"
 
+    class JobType(models.TextChoices):
+        PDF   = "pdf",   "PDF"
+        TEXT  = "text",  "Text"
+        IMAGE = "image", "Image"
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     expires_at = models.DateTimeField(null=True, blank=True)
 
+    # Job type
+    job_type = models.CharField(max_length=10, choices=JobType.choices, default=JobType.PDF)
+
     # File info
     original_filename = models.CharField(max_length=255)
-    input_file = models.FileField(upload_to="uploads/")
+    input_file = models.FileField(upload_to="uploads/", null=True, blank=True)
     output_file = models.FileField(upload_to="results/", null=True, blank=True)
     output_format = models.CharField(max_length=10, choices=OutputFormat.choices, default=OutputFormat.PDF)
 
@@ -51,6 +59,10 @@ class TranslationJob(models.Model):
 
     # Translation config (set before payment)
     skip_block_indices = models.JSONField(default=list, blank=True)
+
+    # Text job fields
+    source_text = models.TextField(blank=True)
+    translated_text = models.TextField(blank=True)
 
     # Error info
     error_message = models.TextField(blank=True)

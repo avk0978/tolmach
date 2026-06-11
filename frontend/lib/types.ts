@@ -11,6 +11,7 @@ export type JobStatus =
 export interface Job {
   id: string;
   status: JobStatus;
+  job_type?: "pdf" | "text" | "image";
   original_filename: string;
   char_count: number;
   page_count: number;
@@ -25,6 +26,7 @@ export interface Job {
   expires_at: string;
   download_url: string | null;
   skip_block_indices: number[];
+  translated_text?: string;
 }
 
 export interface DebugLine {

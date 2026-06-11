@@ -1,18 +1,22 @@
 "use client";
+import { useState } from "react";
 import UploadForm from "@/components/UploadForm";
+import TextTranslateForm from "@/components/TextTranslateForm";
+import PhotoUploadForm from "@/components/PhotoUploadForm";
 import LangSwitcher from "@/components/LangSwitcher";
 import Link from "next/link";
 import { useLang } from "@/lib/lang-context";
 
+type Tab = "pdf" | "text" | "photo";
+
 export default function Home() {
   const { t } = useLang();
+  const [tab, setTab] = useState<Tab>("pdf");
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 to-slate-100 flex flex-col">
       <header className="py-6 px-8 flex items-center justify-between max-w-5xl mx-auto w-full">
-        <div className="flex items-center gap-2">
-          <span className="text-2xl font-bold text-blue-700">Толмач</span>
-        </div>
+        <span className="text-2xl font-bold text-blue-700">Толмач</span>
         <LangSwitcher />
       </header>
 
@@ -23,8 +27,35 @@ export default function Home() {
             <p className="text-gray-500 whitespace-pre-line">{t.hero_desc}</p>
           </div>
 
-          <div className="bg-white rounded-2xl shadow-lg p-8">
-            <UploadForm />
+          <div className="bg-white rounded-2xl shadow-lg overflow-hidden">
+            {/* Tabs */}
+            <div className="flex border-b border-gray-100">
+              {(["pdf", "text", "photo"] as Tab[]).map((id) => {
+                const label = id === "pdf" ? t.tab_pdf : id === "text" ? t.tab_text : t.tab_photo;
+                const icon = id === "pdf" ? "📄" : id === "text" ? "✍️" : "📷";
+                return (
+                  <button
+                    key={id}
+                    onClick={() => setTab(id)}
+                    className={`flex-1 flex items-center justify-center gap-1.5 py-3 text-sm font-medium transition-colors ${
+                      tab === id
+                        ? "border-b-2 border-blue-600 text-blue-700 bg-blue-50/50"
+                        : "text-gray-500 hover:text-gray-700 hover:bg-gray-50"
+                    }`}
+                  >
+                    <span>{icon}</span>
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Form */}
+            <div className="p-8">
+              {tab === "pdf" && <UploadForm />}
+              {tab === "text" && <TextTranslateForm />}
+              {tab === "photo" && <PhotoUploadForm />}
+            </div>
           </div>
 
           <div className="mt-8 grid grid-cols-3 gap-4 text-center">
