@@ -71,12 +71,7 @@ def build_pdf(pages: list[dict], output_path: str) -> str:
     """Build a new text-based PDF from translated pages (used for scanned input)."""
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
-    if os.path.exists(STIX_FONT):
-        pdfmetrics.registerFont(TTFont("STIX", STIX_FONT))
-        pdfmetrics.registerFont(TTFont("STIX-Bold", _STIX_VARIANTS[(True, False)][0]))
-        font_name = "STIX"
-        font_bold = "STIX-Bold"
-    elif os.path.exists(DEJAVU_FONT):
+    if os.path.exists(DEJAVU_FONT):
         pdfmetrics.registerFont(TTFont("DejaVu", DEJAVU_FONT))
         pdfmetrics.registerFont(TTFont("DejaVu-Bold", DEJAVU_FONT_BOLD))
         font_name = "DejaVu"

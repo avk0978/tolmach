@@ -54,6 +54,15 @@ def translate_job(job_id: str):
         job.status = TranslationJob.Status.PROCESSING
         job.save()
 
+        # Text job: translate source_text directly, no file
+        if job.job_type == TranslationJob.JobType.TEXT:
+            job.translated_text = translate_chunks(
+                job.source_text, job.source_lang, job.target_lang, quality="sonnet"
+            )
+            job.status = TranslationJob.Status.DONE
+            job.save()
+            return
+
         quality = "sonnet" if job.char_count > 50_000 else "haiku"
         output_dir = os.path.join(settings.MEDIA_ROOT, "results")
         os.makedirs(output_dir, exist_ok=True)

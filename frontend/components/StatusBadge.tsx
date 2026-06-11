@@ -6,7 +6,7 @@ import { T } from "@/lib/i18n";
 const STATUS_COLORS: Record<JobStatus, { color: string; icon: string }> = {
   uploaded:        { color: "bg-gray-100 text-gray-600",     icon: "📤" },
   analyzed:        { color: "bg-blue-100 text-blue-700",     icon: "🔍" },
-  pending_payment: { color: "bg-yellow-100 text-yellow-700", icon: "💳" },
+  pending_payment: { color: "bg-green-100 text-green-700",  icon: "💳" },
   paid:            { color: "bg-blue-100 text-blue-700",     icon: "✅" },
   processing:      { color: "bg-purple-100 text-purple-700", icon: "⚙️" },
   done:            { color: "bg-green-100 text-green-700",   icon: "🎉" },
@@ -32,7 +32,7 @@ export default function StatusBadge({ status }: { status: JobStatus }) {
   const { t } = useLang();
   const cfg = STATUS_COLORS[status];
   return (
-    <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-sm font-medium ${cfg.color}`}>
+    <span className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium text-center ${cfg.color}`}>
       <span>{cfg.icon}</span>
       {getLabel(status, t)}
     </span>

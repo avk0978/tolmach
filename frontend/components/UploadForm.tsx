@@ -1,5 +1,5 @@
 "use client";
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { uploadJob } from "@/lib/api";
 import { useLang } from "@/lib/lang-context";
@@ -10,13 +10,18 @@ export default function UploadForm() {
   const fileRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [sourceLang, setSourceLang] = useState("AUTO");
-  const [targetLang, setTargetLang] = useState("RU");
+  const [targetLang, setTargetLang] = useState("UA");
+  const [userPickedTarget, setUserPickedTarget] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [dragging, setDragging] = useState(false);
 
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const langs = getLangs(t);
+
+  useEffect(() => {
+    if (!userPickedTarget) setTargetLang(lang);
+  }, [lang, userPickedTarget]);
   const targetLangs = Object.entries(langs).filter(([code]) => code !== "AUTO");
 
   const handleDrop = (e: React.DragEvent) => {
@@ -77,9 +82,9 @@ export default function UploadForm() {
       </div>
 
       {/* Language selectors */}
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid grid-cols-2 gap-3">
         <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">
+          <label className="block text-xs text-gray-500 mb-1">
             {t.source_lbl}
           </label>
           <select
@@ -93,12 +98,12 @@ export default function UploadForm() {
           </select>
         </div>
         <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">
+          <label className="block text-xs text-gray-500 mb-1">
             {t.target_lbl}
           </label>
           <select
             value={targetLang}
-            onChange={(e) => setTargetLang(e.target.value)}
+            onChange={(e) => { setTargetLang(e.target.value); setUserPickedTarget(true); }}
             className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-900 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
           >
             {targetLangs.map(([code, name]) => (

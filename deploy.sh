@@ -27,6 +27,7 @@ BACKEND_FILES=(
     backend/jobs/migrations/0005_translationjob_skip_block_indices.py
     backend/jobs/migrations/0006_translationjob_use_new_layout.py
     backend/jobs/migrations/0007_remove_translationjob_use_new_layout.py
+    backend/jobs/migrations/0008_translationjob_type_text_photo.py
 )
 
 FRONTEND_FILES=(
@@ -41,6 +42,8 @@ FRONTEND_FILES=(
     frontend/components/UploadForm.tsx
     frontend/components/StatusBadge.tsx
     frontend/components/PaymentForm.tsx
+    frontend/components/TextTranslateForm.tsx
+    frontend/components/PhotoUploadForm.tsx
 )
 
 if [ "$1" = "quick" ]; then
@@ -120,4 +123,6 @@ docker compose -f docker-compose.prod.yml exec -T backend python manage.py migra
 docker compose -f docker-compose.prod.yml ps
 EOF
 
+echo "==> Reloading nginx proxy..."
+ssh "$REMOTE" "docker exec noshowguard_frontend nginx -s reload"
 echo "==> Done! https://tolmach.kv.in.ua"
