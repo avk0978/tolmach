@@ -100,7 +100,7 @@ def extract_text_vision(pdf_path: str) -> list[dict]:
     return pages
 
 
-_BLOCK_BATCH_SIZE = 20
+_BLOCK_BATCH_SIZE = 8
 
 _MATH_RULES_BASE = (
     "STRICT RULES:\n"
@@ -114,8 +114,9 @@ _MATH_RULES_BASE = (
     "3. NEVER add LaTeX markup characters. Do NOT insert _ ^ { } that were absent from the input.\n"
     "   WRONG: converting '∏N−1 j=0' to '∏_{j=0}^{N−1}' — this is FORBIDDEN.\n"
     "   RIGHT: keep '∏N−1 j=0' exactly as '∏N−1 j=0'.\n"
-    "4. '[F]' markers are formula placeholders. Keep every '[F]' exactly as '[F]' "
-    "in its original position — do not translate, remove, or move them.\n"
+    "4. Formula segments are wrapped in [f]...[/f] tags. "
+    "Keep the content inside [f]...[/f] character-for-character unchanged. "
+    "Keep the [f] and [/f] tags in their original position — do not remove or move them.\n"
 )
 
 
@@ -159,8 +160,14 @@ def _is_formula_line(line: dict) -> bool:
     return False
 
 
+def _formula_tags_to_marker(text: str) -> str:
+    """Replace [f]...[/f] with [F] for builder compatibility."""
+    import re as _re
+    return _re.sub(r'\[f\].*?\[/f\]', '[F]', text, flags=_re.DOTALL)
+
+
 def _build_line_placeholder(line: dict) -> str:
-    """Build translation input for a line: prose text with [F] for formula/code segments."""
+    """Build translation input for a line: prose text with [f]content[/f] for formula/code segments."""
     from core.extractor import normalize_ligatures
     segments = line.get("segments")
     if not segments:
@@ -168,27 +175,122 @@ def _build_line_placeholder(line: dict) -> str:
     parts = []
     for seg in segments:
         if seg["type"] == "prose":
-            parts.append(normalize_ligatures(seg["text"]))
+            parts.append(normalize_ligatures(seg.get("text", "")))
         else:
-            parts.append("[F]")
+            parts.append(f"[f]{seg.get('text', '')}[/f]")
     return "".join(parts)
 
 
 def _prose_pairs(block: dict) -> list[tuple[int, str]]:
     """Return (line_index, placeholder_text) for lines with prose content.
 
-    Mixed lines yield placeholder text like "prose text [F] more prose" where
-    [F] marks formula/code segments that will be preserved in-place by the builder.
+    Mixed lines yield placeholder text like "prose [f]formula[/f] more prose" where
+    [f]...[/f] wraps formula/code segments so Claude sees the content but doesn't translate it.
     """
+    import re as _re
     result = []
     for i, l in enumerate(block["lines"]):
         if _is_formula_line(l):
             continue
         text = _build_line_placeholder(l)
-        stripped = text.strip()
-        if stripped and stripped != "[F]":
+        prose_only = _re.sub(r'\[f\].*?\[/f\]', '', text, flags=_re.DOTALL).strip()
+        if prose_only:
             result.append((i, text))
     return result
+
+
+def _build_tagged_line(line: dict) -> tuple[str, dict | None]:
+    """Build Claude input text for a prose line, adding style tags when needed.
+
+    Returns (text_for_claude, style_map).
+    style_map is None when all prose segments share the same style (plain text).
+    style_map is {int → {bold, italic, color, size}} when multiple styles exist.
+    """
+    from core.extractor import normalize_ligatures
+
+    segments = line.get("segments") or []
+    prose_segs = [s for s in segments if s["type"] == "prose" and s.get("text", "").strip()]
+
+    if not prose_segs:
+        return _build_line_placeholder(line).strip(), None
+
+    # Collect unique style signatures among prose segments
+    style_keys = [
+        (s.get("bold", False), s.get("italic", False), s.get("color", 0))
+        for s in prose_segs
+    ]
+    if len(set(style_keys)) <= 1:
+        # All same style → plain text, formula segments shown as [f]content[/f]
+        parts = []
+        for seg in segments:
+            if seg["type"] == "prose":
+                parts.append(normalize_ligatures(seg.get("text", "")))
+            else:
+                parts.append(f"[f]{seg.get('text', '')}[/f]")
+        return "".join(parts).strip(), None
+
+    # Multiple styles → build tagged text, formula segments shown as [f]content[/f]
+    style_to_idx: dict[tuple, int] = {}
+    style_map: dict[int, dict] = {}
+    parts = []
+    for seg in segments:
+        if seg["type"] != "prose":
+            parts.append(f"[f]{seg.get('text', '')}[/f]")
+            continue
+        sk = (seg.get("bold", False), seg.get("italic", False), seg.get("color", 0))
+        if sk not in style_to_idx:
+            si = len(style_to_idx)
+            style_to_idx[sk] = si
+            style_map[si] = {
+                "bold":   seg.get("bold", False),
+                "italic": seg.get("italic", False),
+                "color":  seg.get("color", 0),
+                "size":   seg.get("size", line.get("size", 11.0)),
+            }
+        si = style_to_idx[sk]
+        parts.append(f"[s{si}]{seg['text']}[/s{si}]")
+
+    return "".join(parts).strip(), style_map
+
+
+def _parse_tagged_runs(
+    tagged_text: str,
+    style_map: dict,
+    fallback_style: dict,
+) -> list[dict]:
+    """Parse [s0]text[/s0] response into [{text, bold, italic, color, size}] runs.
+
+    Falls back to a single run with fallback_style if no tags are found.
+    """
+    import re as _re
+
+    def _strip_formula(t: str) -> str:
+        """Remove [f]...[/f] formula segments from prose run text."""
+        return _re.sub(r'\[f\].*?\[/f\]', '', t, flags=_re.DOTALL)
+
+    runs = []
+    for m in _re.finditer(r'\[s(\d+)\](.*?)\[/s\d+\]', tagged_text, _re.DOTALL):
+        si = int(m.group(1))
+        # Strip any formula tags that Claude placed inside this styled span
+        text = _strip_formula(m.group(2))
+        if not text.strip():
+            continue
+        style = style_map.get(si, fallback_style)
+        runs.append({
+            "text":   text,
+            "bold":   style.get("bold", False),
+            "italic": style.get("italic", False),
+            "color":  style.get("color", 0),
+            "size":   style.get("size", fallback_style.get("size", 11.0)),
+        })
+
+    if not runs:
+        # Claude dropped all tags — treat full text as single run
+        clean = _strip_formula(_re.sub(r'\[/?s\d+\]', '', tagged_text)).strip()
+        if clean:
+            runs.append({**fallback_style, "text": clean})
+
+    return runs
 
 
 def _translate_block_fallback(
@@ -221,7 +323,7 @@ def _translate_block_fallback(
         translated = msg.content[0].text.strip().split("\n")
         for j, (line_idx, _) in enumerate(pairs):
             if j < len(translated):
-                result[line_idx] = translated[j]
+                result[line_idx] = _formula_tags_to_marker(translated[j])
     except Exception:
         pass
     return result
@@ -256,8 +358,11 @@ def translate_blocks(
     batch_prompt_prefix = (
         f"Translate these text blocks {source_clause}to {target_name}.\n\n"
         + _MATH_RULES_BASE
-        + "4. Keep the exact same number of elements in each block's 'lines' array.\n"
-        + "5. Return ONLY a valid JSON array — no markdown, no explanation text.\n\n"
+        + "5. Some lines have style tags like [s0]...[/s0], [s1]...[/s1]. "
+        "Preserve these tags around the translated words — they mark formatting "
+        "(bold, color). Do not add or remove tags; they may shift position naturally.\n"
+        + "6. Keep the exact same number of elements in each block's 'lines' array.\n"
+        + "7. Return ONLY a valid JSON array — no markdown, no explanation text.\n\n"
     )
 
     skip_set = {i - 1 for i in (skip_block_indices or [])}
@@ -268,17 +373,36 @@ def translate_blocks(
         if b["type"] == "text" and not is_formula_block(b["lines"]) and i not in skip_set
     ]
 
-    # For each such block, precompute prose line pairs
-    prose_map: dict[int, list[tuple[int, str]]] = {
-        idx: _prose_pairs(blocks[idx])
-        for idx in text_indices
-    }
+    # For each block precompute (line_idx, text_for_claude, style_map | None)
+    # style_map is set only when the line has multiple distinct prose styles.
+    prose_map: dict[int, list[tuple[int, str, dict | None]]] = {}
+    import re as _re
+    for idx in text_indices:
+        block = blocks[idx]
+        triples: list[tuple[int, str, dict | None]] = []
+        for i, line in enumerate(block["lines"]):
+            if _is_formula_line(line):
+                continue
+            tagged, style_map = _build_tagged_line(line)
+            # Only include if there's actual prose (not only formula tags)
+            prose_only = _re.sub(r'\[f\].*?\[/f\]', '', tagged, flags=_re.DOTALL).strip()
+            # Also strip [sN] tags from prose_only for the non-empty check
+            prose_only = _re.sub(r'\[/?s\d+\]', '', prose_only).strip()
+            if prose_only:
+                triples.append((i, tagged, style_map))
+        prose_map[idx] = triples
     # Drop blocks where prose filtering left nothing (all formula/code)
     text_indices = [idx for idx in text_indices if prose_map[idx]]
 
     result = [b.copy() for b in blocks]
+    # Mark only non-formula text blocks; formula blocks keep default (_translated unset → True)
+    # so they always go through the normal capture→erase→restore cycle in build_pdf_inplace.
+    for i, r in enumerate(result):
+        if r["type"] == "text" and not is_formula_block(r["lines"]):
+            r["_translated"] = False
+
     for i in text_indices:
-        result[i] = {**blocks[i], "lines": [dict(l) for l in blocks[i]["lines"]]}
+        result[i] = {**blocks[i], "lines": [dict(l) for l in blocks[i]["lines"]], "_translated": True}
 
     for batch_start in range(0, len(text_indices), _BLOCK_BATCH_SIZE):
         batch_idx = text_indices[batch_start: batch_start + _BLOCK_BATCH_SIZE]
@@ -286,7 +410,7 @@ def translate_blocks(
         input_data = [
             {
                 "id": idx,
-                "lines": [text for _, text in prose_map[idx]],
+                "lines": [text for _, text, _ in prose_map[idx]],
             }
             for idx in batch_idx
         ]
@@ -316,26 +440,48 @@ def translate_blocks(
 
         output_map = {item["id"]: item["lines"] for item in output_data}
 
+        def _strip_all_tags(t: str) -> str:
+            """Strip [sN]/[f] tags; keep plain text for comparison / storage."""
+            t = _re.sub(r'\[/?s\d+\]', '', t)
+            t = _formula_tags_to_marker(t)  # [f]...[/f] → [F]
+            return t
+
         fallback_needed = []
         for idx in batch_idx:
-            pairs = prose_map[idx]
-            orig_prose_texts = [text for _, text in pairs]
+            triples = prose_map[idx]
+            orig_prose_texts = [text for _, text, _ in triples]
 
             if idx not in output_map:
                 fallback_needed.append(idx)
                 continue
 
             returned = output_map[idx]
+            # Compare plain-text versions (strip all tags before comparing)
             unchanged = sum(
                 1 for j, rl in enumerate(returned[:len(orig_prose_texts)])
-                if rl.strip() == orig_prose_texts[j].strip()
+                if _strip_all_tags(rl).strip() == _strip_all_tags(orig_prose_texts[j]).strip()
             )
             if unchanged > len(orig_prose_texts) / 2:
                 fallback_needed.append(idx)
             else:
-                for j, (line_idx, _) in enumerate(pairs):
-                    if j < len(returned):
-                        result[idx]["lines"][line_idx]["text"] = returned[j]
+                for j, (line_idx, orig_text, style_map) in enumerate(triples):
+                    if j >= len(returned):
+                        continue
+                    translated = returned[j]
+                    line = result[idx]["lines"][line_idx]
+                    if style_map:
+                        fallback_style = {
+                            "bold":   line.get("bold", False),
+                            "italic": line.get("italic", False),
+                            "color":  line.get("color", 0),
+                            "size":   line.get("size", 11.0),
+                        }
+                        styled_runs = _parse_tagged_runs(translated, style_map, fallback_style)
+                        if styled_runs:
+                            line["styled_runs"] = styled_runs
+                        line["text"] = _strip_all_tags(translated)
+                    else:
+                        line["text"] = _strip_all_tags(translated)
 
         for idx in fallback_needed:
             translated_lines = _translate_block_fallback(

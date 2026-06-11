@@ -2,7 +2,8 @@
 import { useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { uploadJob } from "@/lib/api";
-import { LANGUAGES, TARGET_LANGUAGES } from "@/lib/types";
+import { useLang } from "@/lib/lang-context";
+import { getLangs } from "@/lib/i18n";
 
 export default function UploadForm() {
   const router = useRouter();
@@ -14,24 +15,28 @@ export default function UploadForm() {
   const [error, setError] = useState("");
   const [dragging, setDragging] = useState(false);
 
+  const { t } = useLang();
+  const langs = getLangs(t);
+  const targetLangs = Object.entries(langs).filter(([code]) => code !== "AUTO");
+
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setDragging(false);
     const f = e.dataTransfer.files[0];
     if (f?.type === "application/pdf") setFile(f);
-    else setError("Тільки PDF файли");
+    else setError(t.only_pdf);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!file) return setError("Виберіть файл");
+    if (!file) return setError(t.select_file);
     setLoading(true);
     setError("");
     try {
       const job = await uploadJob(file, sourceLang, targetLang, "pdf");
       router.push(`/job/${job.id}`);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Помилка завантаження");
+      setError(err instanceof Error ? err.message : t.upload_error);
       setLoading(false);
     }
   };
@@ -65,8 +70,8 @@ export default function UploadForm() {
           </div>
         ) : (
           <div>
-            <p className="text-gray-600 font-medium">Перетягніть PDF або натисніть для вибору</p>
-            <p className="text-sm text-gray-400 mt-1">Максимум 50 MB</p>
+            <p className="text-gray-600 font-medium">{t.drag}</p>
+            <p className="text-sm text-gray-400 mt-1">{t.max_size}</p>
           </div>
         )}
       </div>
@@ -75,28 +80,28 @@ export default function UploadForm() {
       <div className="grid grid-cols-2 gap-4">
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-1">
-            Мова оригіналу
+            {t.source_lbl}
           </label>
           <select
             value={sourceLang}
             onChange={(e) => setSourceLang(e.target.value)}
             className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-900 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
           >
-            {Object.entries(LANGUAGES).map(([code, name]) => (
+            {Object.entries(langs).map(([code, name]) => (
               <option key={code} value={code}>{name}</option>
             ))}
           </select>
         </div>
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-1">
-            Перекласти на
+            {t.target_lbl}
           </label>
           <select
             value={targetLang}
             onChange={(e) => setTargetLang(e.target.value)}
             className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-900 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
           >
-            {TARGET_LANGUAGES.map(([code, name]) => (
+            {targetLangs.map(([code, name]) => (
               <option key={code} value={code}>{name}</option>
             ))}
           </select>
@@ -110,11 +115,11 @@ export default function UploadForm() {
         disabled={!file || loading}
         className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 text-white font-semibold py-3 rounded-xl transition-colors"
       >
-        {loading ? "Завантажуємо..." : "Завантажити та перевірити переклад"}
+        {loading ? t.uploading : t.submit}
       </button>
 
       <p className="text-center text-xs text-gray-400">
-        Перші 300 символів перекладаються безкоштовно — оцініть якість
+        {t.free_note}
       </p>
     </form>
   );

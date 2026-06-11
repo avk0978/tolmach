@@ -34,6 +34,13 @@ FRONTEND_FILES=(
     frontend/app/layout.tsx
     frontend/lib/types.ts
     frontend/lib/api.ts
+    frontend/lib/i18n.ts
+    frontend/lib/legal-i18n.ts
+    frontend/lib/lang-context.tsx
+    frontend/components/LangSwitcher.tsx
+    frontend/components/UploadForm.tsx
+    frontend/components/StatusBadge.tsx
+    frontend/components/PaymentForm.tsx
 )
 
 if [ "$1" = "quick" ]; then

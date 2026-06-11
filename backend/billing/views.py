@@ -87,7 +87,7 @@ class ApplyPromoView(APIView):
             return Response({"error": "Неможливо застосувати промокод."}, status=http_status.HTTP_400_BAD_REQUEST)
 
         try:
-            promo = PromoCode.objects.get(code=code, is_active=True)
+            promo = PromoCode.objects.get(code__iexact=code, is_active=True)
         except PromoCode.DoesNotExist:
             return Response({"error": "Промокод не знайдено або неактивний."}, status=http_status.HTTP_404_NOT_FOUND)
 
@@ -98,6 +98,7 @@ class ApplyPromoView(APIView):
         promo.save(update_fields=["use_count"])
 
         if promo.discount_type == PromoCode.DiscountType.FREE:
+            job.promo_code = promo
             job.status = TranslationJob.Status.PAID
             job.paid_at = timezone.now()
             job.save()
@@ -105,8 +106,9 @@ class ApplyPromoView(APIView):
             return Response({"discount_type": "free"})
 
         discounted = int(job.price_cents * (1 - promo.discount_percent / 100))
+        job.promo_code = promo
         job.price_cents = max(discounted, 0)
-        job.save(update_fields=["price_cents"])
+        job.save(update_fields=["promo_code", "price_cents"])
         return Response({
             "discount_type": "percent",
             "discount_percent": promo.discount_percent,

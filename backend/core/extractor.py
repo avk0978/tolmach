@@ -213,7 +213,7 @@ def extract_blocks(pdf_path: str) -> list[dict]:
                     if not line_text.strip():
                         continue
 
-                    # Build segments by merging consecutive same-type spans
+                    # Build segments by merging consecutive same-type+same-style spans
                     raw_segs = []
                     for s in line["spans"]:
                         if not s["text"]:
@@ -222,15 +222,33 @@ def extract_blocks(pdf_path: str) -> list[dict]:
                         # Small-size spans are subscripts/superscripts → preserve as formula
                         if stype == "prose" and s.get("size", 10) < 9.0:
                             stype = "formula"
+                        flags = s.get("flags", 0)
+                        font_name = s.get("font", "")
+                        seg_bold = bool(flags & 16) or "bold" in font_name.lower()
+                        seg_italic = (
+                            bool(flags & 2)
+                            or "italic" in font_name.lower()
+                            or "oblique" in font_name.lower()
+                        )
                         raw_segs.append({
                             "type": stype,
-                            "text": s["text"],
+                            "text": normalize_ligatures(s["text"]),
                             "bbox": list(s["bbox"]),
+                            # Style fields — only meaningful for prose; formula segs use pixmap.
+                            "bold":   seg_bold if stype == "prose" else False,
+                            "italic": seg_italic if stype == "prose" else False,
+                            "color":  s.get("color", 0) if stype == "prose" else 0,
+                            "size":   s.get("size", 11.0),
                         })
 
                     segments: list[dict] = []
                     for seg in raw_segs:
-                        if segments and segments[-1]["type"] == seg["type"]:
+                        # Merge when type AND prose style are identical.
+                        if (segments
+                                and segments[-1]["type"] == seg["type"]
+                                and segments[-1].get("bold") == seg.get("bold")
+                                and segments[-1].get("italic") == seg.get("italic")
+                                and segments[-1].get("color") == seg.get("color")):
                             segments[-1]["text"] += seg["text"]
                             # Grow bbox to the true union of all merged spans.
                             segments[-1]["bbox"][0] = min(segments[-1]["bbox"][0], seg["bbox"][0])
@@ -239,6 +257,61 @@ def extract_blocks(pdf_path: str) -> list[dict]:
                             segments[-1]["bbox"][3] = max(segments[-1]["bbox"][3], seg["bbox"][3])
                         else:
                             segments.append(dict(seg))
+
+                    # Merge vertically-stacked formula segments (fraction numerator/denominator).
+                    # Conditions to qualify as "vertically stacked" (not side-by-side):
+                    #   1. Both segments are non-prose.
+                    #   2. Y ranges are strictly disjoint (one ends before the other begins).
+                    #   3. X ranges overlap substantially (>25% of the smaller width).
+                    #   4. Width ratio ≥ 0.25 (prevents chain-merging a narrow seg into a huge one).
+                    stacked: list[dict] = []
+                    for seg in segments:
+                        if (stacked
+                                and seg["type"] != "prose"
+                                and stacked[-1]["type"] != "prose"):
+                            prev = stacked[-1]
+                            px0, py0, px1, py1 = prev["bbox"]
+                            sx0, sy0, sx1, sy1 = seg["bbox"]
+                            pw, sw = px1 - px0, sx1 - sx0
+                            x_overlap = min(px1, sx1) - max(px0, sx0)
+                            y_disjoint = py1 <= sy0 or sy1 <= py0
+                            substantial = (x_overlap > max(pw, sw) * 0.25
+                                           and min(pw, sw) / max(pw, sw, 0.001) >= 0.25)
+                            if y_disjoint and substantial:
+                                prev["text"] += seg["text"]
+                                prev["bbox"][0] = min(px0, sx0)
+                                prev["bbox"][1] = min(py0, sy0)
+                                prev["bbox"][2] = max(px1, sx1)
+                                prev["bbox"][3] = max(py1, sy1)
+                                continue
+                        stacked.append(seg)
+                    segments = stacked
+
+                    # Merge horizontally-adjacent formula segments.
+                    # After vertical stacking a large-operator bbox is tall (spans
+                    # sub/superscripts), so the segment immediately to its right is
+                    # Y-overlapping and skipped by the stacking check, leaving it as
+                    # a separate segment.  Re-merge when: both non-prose, Y ranges
+                    # overlap, and the X gap between them is small (≤ 15 pt).
+                    adjacent: list[dict] = []
+                    for seg in segments:
+                        if (adjacent
+                                and seg["type"] != "prose"
+                                and adjacent[-1]["type"] != "prose"):
+                            prev = adjacent[-1]
+                            px0, py0, px1, py1 = prev["bbox"]
+                            sx0, sy0, sx1, sy1 = seg["bbox"]
+                            x_gap = sx0 - px1
+                            y_overlap = py0 < sy1 and sy0 < py1
+                            if y_overlap and x_gap < 15:
+                                prev["text"] += seg["text"]
+                                prev["bbox"][0] = min(px0, sx0)
+                                prev["bbox"][1] = min(py0, sy0)
+                                prev["bbox"][2] = max(px1, sx1)
+                                prev["bbox"][3] = max(py1, sy1)
+                                continue
+                        adjacent.append(seg)
+                    segments = adjacent
 
                     seg_types = {s["type"] for s in segments}
                     if seg_types <= {"formula", "code"}:
