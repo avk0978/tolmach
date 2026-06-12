@@ -54,6 +54,15 @@ def translate_job(job_id: str):
         job.status = TranslationJob.Status.PROCESSING
         job.save()
 
+        # Text job: translate source_text directly, no file
+        if job.job_type == TranslationJob.JobType.TEXT:
+            job.translated_text = translate_chunks(
+                job.source_text, job.source_lang, job.target_lang, quality="sonnet"
+            )
+            job.status = TranslationJob.Status.DONE
+            job.save()
+            return
+
         quality = "sonnet" if job.char_count > 50_000 else "haiku"
         output_dir = os.path.join(settings.MEDIA_ROOT, "results")
         os.makedirs(output_dir, exist_ok=True)
@@ -71,7 +80,10 @@ def translate_job(job_id: str):
         else:
             # Native PDF: in-place block replacement with layout preservation
             blocks = extract_blocks(job.input_file.path)
-            translated = translate_blocks(blocks, job.source_lang, job.target_lang, quality)
+            translated = translate_blocks(
+                blocks, job.source_lang, job.target_lang, quality,
+                skip_block_indices=list(job.skip_block_indices or []),
+            )
             build_pdf_inplace(job.input_file.path, translated, output_path)
 
         job.output_file = f"results/{filename}"

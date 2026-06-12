@@ -16,11 +16,12 @@ class JobStatusSerializer(serializers.ModelSerializer):
     class Meta:
         model = TranslationJob
         fields = [
-            "id", "status", "original_filename",
+            "id", "status", "job_type", "original_filename",
             "char_count", "page_count", "is_scanned",
             "source_lang", "target_lang", "output_format",
             "preview_text", "price_cents", "price_euros",
             "created_at", "expires_at", "download_url",
+            "skip_block_indices", "translated_text",
         ]
 
     def get_download_url(self, obj):
